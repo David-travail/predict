@@ -117,3 +117,9 @@ Lancer l'IHM sur macOS (ihm.sh / Predict IHM.app)
         ./ihm.sh                     adresse de .predict_connect, sinon 127.0.0.1:8765
         ./ihm.sh 192.168.1.128:8765  moteur indiqué
   Sortie : predict-ihm.log.
+
+
+
+
+  Comilation croisée pour le PI5
+cargo zigbuild --release --target aarch64-unknown-linux-gnu 2>&1 | tail -15
