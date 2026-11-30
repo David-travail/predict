@@ -463,7 +463,11 @@ impl ApplicationCryptobot {
                 generation: Some(generation),
                 ..
             } => self.generation_min = generation,
-            ReponseMoteur::Resultat { succes: true, .. } => {}
+            ReponseMoteur::Resultat {
+                succes: true,
+                message,
+                ..
+            } => self.message_reglages = message,
             ReponseMoteur::Resultat {
                 succes: false,
                 message,
@@ -552,6 +556,16 @@ impl ApplicationCryptobot {
                 })
             {
                 self.notifications = choix;
+            }
+            ui.separator();
+            if ui
+                .add_enabled(self.connecte, egui::Button::new("📨 Envoyer un message de test"))
+                .on_hover_text("Le moteur envoie aussitôt un message, même si les cases sont décochées")
+                .clicked()
+                && self.envoyer(RequeteIhm::TesterTelegram)
+            {
+                self.message_reglages = "Envoi du message Telegram de test...".to_string();
+                ui.close();
             }
         });
     }

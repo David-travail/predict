@@ -39,6 +39,9 @@ pub enum RequeteIhm {
     SauvegarderParametrages { parametrages: Parametrages },
     /// Choisit les notifications Telegram ; appliqué aussitôt et enregistré dans `config.toml`.
     ChoisirNotifications { notifications: ChoixNotifications },
+    /// Envoie aussitôt un message Telegram de test, quel que soit le choix des notifications ;
+    /// la réponse indique si l'API Telegram l'a accepté.
+    TesterTelegram,
     /// Liste un dossier de la machine du moteur ; vide = son dossier de travail.
     ListerDossier { chemin: String },
     /// L'IHM annonce sa fermeture.

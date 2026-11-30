@@ -10,6 +10,8 @@ const LONGUEUR_MAX_EXTRAIT: usize = 500;
 
 enum CommandeTelegram {
     Message(String),
+    /// Message envoyé quel que soit le choix ; le résultat de l'envoi est renvoyé.
+    Test(String, oneshot::Sender<Result<(), String>>),
     Attendre(oneshot::Sender<()>),
 }
 
@@ -70,6 +72,13 @@ impl ConfigurationTelegram {
                             error!("Échec d'envoi de notification Telegram : {erreur}");
                         }
                     }
+                    CommandeTelegram::Test(message, reponse) => {
+                        let resultat = envoyer_message(&client, &self, &message).await;
+                        if let Err(erreur) = &resultat {
+                            error!("Échec d'envoi du message Telegram de test : {erreur}");
+                        }
+                        let _ = reponse.send(resultat);
+                    }
                     CommandeTelegram::Attendre(reponse) => {
                         let _ = reponse.send(());
                     }
@@ -121,6 +130,21 @@ impl NotificateurTelegram {
             .send(CommandeTelegram::Message(message))
             .await
             .map_err(|_| "Le service d'envoi Telegram est arrêté.".into())
+    }
+
+    /// Envoie un message de test, même si toutes les notifications sont désactivées, et attend
+    /// la réponse de l'API Telegram (après les messages déjà en file).
+    ///
+    /// Entrée : texte à transmettre.
+    /// Sortie : erreur d'envoi rapportée par Telegram, ou service d'envoi arrêté.
+    pub async fn tester(&self, message: String) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(CommandeTelegram::Test(message, tx))
+            .await
+            .map_err(|_| "Le service d'envoi Telegram est arrêté.".to_string())?;
+        rx.await
+            .map_err(|_| "Le service d'envoi Telegram s'est arrêté.".to_string())?
     }
 
     /// Attend le traitement des notifications déjà ajoutées à la file.

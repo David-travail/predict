@@ -560,6 +560,7 @@ async fn traiter(requete: RequeteIhm, ip: IpAddr, partage: &Partage) -> ReponseM
         RequeteIhm::ChoisirNotifications { notifications } => {
             choisir_notifications(notifications, partage).await
         }
+        RequeteIhm::TesterTelegram => tester_telegram(ip, partage).await,
         RequeteIhm::ListerDossier { chemin } => {
             let contenu = tokio::task::spawn_blocking(move || lister_dossier(&chemin))
                 .await
@@ -625,6 +626,42 @@ async fn choisir_notifications(
             error!("Enregistrement des notifications Telegram impossible : {erreur}");
             echec(format!("Choix appliqué mais non enregistré : {erreur}"))
         }
+    }
+}
+
+/// Délai d'envoi du message de test, inférieur au délai de réponse attendu par l'IHM.
+const DELAI_TEST_TELEGRAM: Duration = Duration::from_secs(8);
+
+/// Envoie un message Telegram de test et rapporte le résultat de l'envoi.
+///
+/// Entrées : adresse de l'IHM qui le demande et état partagé.
+/// Sortie : succès si l'API Telegram a accepté le message, sinon la raison de l'échec.
+async fn tester_telegram(ip: IpAddr, partage: &Partage) -> ReponseMoteur {
+    let Some(notificateur) = partage.notificateur.clone() else {
+        return echec(
+            "Telegram non configuré sur le moteur : ajoutez .telegram.toml (bot_token, chat_id) \
+             à côté de son config.toml, ou PREDICT_TELEGRAM_TOKEN / PREDICT_TELEGRAM_CHAT_ID, \
+             puis redémarrez-le."
+                .to_string(),
+        );
+    };
+    info!("Message Telegram de test demandé par {ip}");
+    let message = format!(
+        "🧪 Message de test Predict\nDemandé par l'IHM {ip}\nHeure : {}",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+    );
+    match tokio::time::timeout(DELAI_TEST_TELEGRAM, notificateur.tester(message)).await {
+        Ok(Ok(())) => ReponseMoteur::Resultat {
+            succes: true,
+            message: "📨 Message Telegram de test envoyé.".to_string(),
+            generation: None,
+        },
+        Ok(Err(erreur)) => echec(format!("Message Telegram de test non envoyé : {erreur}")),
+        Err(_) => echec(
+            "Message Telegram de test : pas de réponse de l'API Telegram à temps \
+             (réseau du moteur ?)."
+                .to_string(),
+        ),
     }
 }
 
