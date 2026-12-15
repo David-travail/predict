@@ -19,7 +19,10 @@ Serveur moteur et interface graphique séparés
         Ou avec Cargo, dans une autre console :
            cargo run
 
-     L'IHM se connecte par défaut à 127.0.0.1:8765.
+     L'IHM se connecte par défaut au dernier moteur utilisé (fichier .predict_connect du
+  dossier courant), sinon à 127.0.0.1:8765. Le menu « 🖧 Moteur » de l'IHM permet ensuite
+  de se connecter à n'importe quel autre moteur (IP:port ou nom, port 8765 par défaut)
+  et garde la liste des serveurs récents.
      Pour un moteur sur un autre ordinateur :
            .\predict.exe --connect 192.168.1.10:8765
      Avec Cargo :

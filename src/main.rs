@@ -9,6 +9,7 @@ mod data;
 mod indicators;
 mod ipc;
 mod protocole;
+mod serveurs;
 mod ui;
 
 use crate::config::{ConfigurationApplication, ConfigurationStrategie, Parametrages};
@@ -72,9 +73,10 @@ struct Arguments {
     /// Adresse d'écoute du serveur (défaut : 0.0.0.0:8765).
     #[arg(long, requires = "serve")]
     listen: Option<SocketAddr>,
-    /// Adresse du moteur auquel connecter l'IHM (défaut : 127.0.0.1:8765).
-    #[arg(long, conflicts_with = "console")]
-    connect: Option<SocketAddr>,
+    /// Adresse du moteur auquel connecter l'IHM : IP:PORT ou nom (défaut : dernier serveur
+    /// de .predict_connect, sinon 127.0.0.1:8765). Modifiable ensuite dans l'IHM.
+    #[arg(long, conflicts_with = "console", value_parser = serveurs::normaliser_adresse)]
+    connect: Option<String>,
     /// Mode d'exécution en console
     #[arg(long, value_enum, default_value = "temps-reel", requires = "console")]
     mode: ModeCli,
@@ -374,7 +376,19 @@ fn executer(_avec_arguments: bool) -> Result<(), Box<dyn std::error::Error>> {
                 error!("Serveur interne arrêté : {erreur}");
             }
         });
-        let resultat = lancer_ihm(&config, parametrages, adresse, intervalle_ihm);
+        let adresse_partagee = Arc::new(std::sync::Mutex::new(adresse.clone()));
+        let resultat = lancer_ihm(
+            &config,
+            parametrages,
+            adresse_partagee.clone(),
+            Some(adresse.clone()),
+            intervalle_ihm,
+        );
+        // Si l'IHM est passée sur un moteur distant, lui annoncer la fermeture.
+        let derniere = adresse_partagee.lock().map(|a| a.clone()).unwrap_or_default();
+        if derniere != adresse {
+            client::annoncer_fermeture(&runtime, &derniere);
+        }
         notifier_arret_moteur(&runtime, notificateur_telegram.as_ref());
         runtime.shutdown_background();
         resultat?;
@@ -456,12 +470,17 @@ fn executer(_avec_arguments: bool) -> Result<(), Box<dyn std::error::Error>> {
         return resultat.map_err(|erreur| std::io::Error::other(erreur.to_string()).into());
     }
 
-    let adresse = arguments
-        .connect
-        .unwrap_or_else(|| "127.0.0.1:8765".parse().expect("Adresse par défaut valide"))
-        .to_string();
-    let resultat = lancer_ihm(&config, parametrages, adresse.clone(), intervalle_ihm);
-    client::annoncer_fermeture(&runtime, &adresse);
+    let adresse = arguments.connect.unwrap_or_else(|| {
+        serveurs::ServeursConnus::charger(&serveurs::chemin_fichier())
+            .serveur_lancement()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("127.0.0.1:{}", serveurs::PORT_DEFAUT))
+    });
+    let adresse = Arc::new(std::sync::Mutex::new(adresse));
+    let resultat = lancer_ihm(&config, parametrages, adresse.clone(), None, intervalle_ihm);
+    // Annonce la fermeture au moteur choisi en dernier dans l'IHM.
+    let derniere = adresse.lock().map(|a| a.clone()).unwrap_or_default();
+    client::annoncer_fermeture(&runtime, &derniere);
     runtime.shutdown_background();
     resultat?;
     Ok(())
@@ -496,12 +515,14 @@ fn etat_initial(config: &ConfigurationApplication, parametrages: &Parametrages) 
 /// Ouvre la fenêtre de l'IHM, reliée au moteur par le thread réseau.
 ///
 /// Entrées : configuration locale (réglages affichés en attendant le moteur), adresse du
-/// moteur et intervalle de lecture.
+/// moteur (partagée : l'IHM peut en changer), adresse du serveur interne en mode `--local`
+/// et intervalle de lecture.
 /// Sortie : `Ok(())` à la fermeture de la fenêtre, ou erreur d'eframe.
 fn lancer_ihm(
     config: &ConfigurationApplication,
     parametrages: Parametrages,
-    adresse: String,
+    adresse: Arc<std::sync::Mutex<String>>,
+    adresse_interne: Option<String>,
     intervalle: Duration,
 ) -> Result<(), eframe::Error> {
     let fournisseurs = config.sources_donnees.fournisseurs.clone();
@@ -510,18 +531,25 @@ fn lancer_ihm(
         viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 600.0]),
         ..Default::default()
     };
-    info!("IHM : moteur attendu sur {adresse}");
+    info!(
+        "IHM : moteur attendu sur {}",
+        adresse.lock().map(|a| a.clone()).unwrap_or_default()
+    );
     eframe::run_native(
         "Crypto Trend Detector H24",
         options,
         Box::new(move |contexte| {
-            let egui_ctx = contexte.egui_ctx.clone();
-            let client = client::demarrer(adresse, intervalle, move || egui_ctx.request_repaint());
+            let connexion = ui::ConnexionIhm {
+                adresse,
+                intervalle,
+                contexte: contexte.egui_ctx.clone(),
+                adresse_interne,
+            };
             Ok(Box::new(ui::ApplicationCryptobot::new(
                 parametrages,
                 fournisseurs,
                 symboles,
-                client,
+                connexion,
             )))
         }),
     )

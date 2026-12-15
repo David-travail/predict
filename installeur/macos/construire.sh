@@ -88,9 +88,10 @@ cat >"$APP/Contents/MacOS/lanceur" <<'LANCEUR'
 # Dossier de données : ~/Library/Application Support/Predict
 #   config.toml, parametres.toml  copiés au premier lancement, modifiables
 #   .telegram.toml                jeton du bot (facultatif, chmod 600)
-#   .predict_connect              une ligne : IP:PORT du moteur (ex. 192.168.1.128:8765),
-#                                 ou « local » pour lancer moteur + IHM ensemble.
-#                                 Absent : IHM connectée à 127.0.0.1:8765.
+#   .predict_connect              1re ligne : IP:PORT du moteur (ex. 192.168.1.128:8765),
+#                                 ou « local » pour lancer moteur + IHM ensemble ;
+#                                 lignes suivantes : serveurs récents. Mis à jour par le
+#                                 menu « Moteur » de l'IHM. Absent : 127.0.0.1:8765.
 #   predict*.log, predict-ihm.log journaux
 CONTENU="$(cd "$(dirname "$0")/.." && pwd)"
 DONNEES="$HOME/Library/Application Support/Predict"

@@ -1,4 +1,5 @@
 use crate::client::{ClientMoteur, RetourReseau};
+use crate::serveurs::{ServeursConnus, normaliser_adresse};
 use crate::config::{ChoixNotifications, ConfigurationStrategie, Parametrages, Portee};
 use crate::core::modeles::Tendance;
 use crate::data::sources::Fournisseur;
@@ -8,6 +9,7 @@ use crate::protocole::{
 use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// Alertes conservées dans le journal affiché.
@@ -220,9 +222,28 @@ struct Navigateur {
     en_cours: bool,
 }
 
+/// De quoi (re)lancer le thread réseau vers un moteur.
+pub struct ConnexionIhm {
+    /// Adresse du moteur, partagée avec `main` pour annoncer la fermeture au bon serveur.
+    pub adresse: Arc<Mutex<String>>,
+    /// Intervalle de lecture de l'état.
+    pub intervalle: std::time::Duration,
+    /// Contexte egui, réveillé à chaque retour du thread réseau.
+    pub contexte: egui::Context,
+    /// Adresse du serveur interne en mode `--local` (proposée dans la liste, jamais retenue).
+    pub adresse_interne: Option<String>,
+}
+
 pub struct ApplicationCryptobot {
     /// Canaux vers le thread réseau.
     client: ClientMoteur,
+    connexion: ConnexionIhm,
+    /// Saisie du menu « Moteur ».
+    saisie_adresse: String,
+    /// Erreur de la dernière saisie d'adresse.
+    erreur_adresse: Option<String>,
+    /// Serveurs retenus dans `.predict_connect`.
+    serveurs: ServeursConnus,
     /// Dernier signal de chaque paire, triées par symbole.
     pub paires: BTreeMap<String, SignalVisuel>,
     pub journal_alertes: Vec<SignalVisuel>,
@@ -325,9 +346,19 @@ impl ApplicationCryptobot {
         parametrages: Parametrages,
         fournisseurs: Vec<Fournisseur>,
         symboles: Vec<String>,
-        client: ClientMoteur,
+        connexion: ConnexionIhm,
     ) -> Self {
+        let client = Self::demarrer_client(&connexion);
+        let saisie_adresse = if connexion.adresse_interne.is_some() {
+            String::new()
+        } else {
+            connexion.adresse.lock().map(|a| a.clone()).unwrap_or_default()
+        };
         Self {
+            connexion,
+            saisie_adresse,
+            erreur_adresse: None,
+            serveurs: ServeursConnus::charger(&crate::serveurs::chemin_fichier()),
             parametrages_sauvegardes: parametrages.clone(),
             symboles_test: symboles.iter().map(|s| s.to_uppercase()).collect(),
             symboles_test_disponibles: symboles_disponibles(&symboles, &parametrages),
@@ -364,6 +395,137 @@ impl ApplicationCryptobot {
             notifications: ChoixNotifications::default(),
             notifications_moteur: None,
             telegram_configure: false,
+        }
+    }
+
+    /// Lance un thread réseau vers l'adresse courante de la connexion.
+    fn demarrer_client(connexion: &ConnexionIhm) -> ClientMoteur {
+        let adresse = connexion.adresse.lock().map(|a| a.clone()).unwrap_or_default();
+        let contexte = connexion.contexte.clone();
+        crate::client::demarrer(adresse, connexion.intervalle, move || contexte.request_repaint())
+    }
+
+    /// Adresse du moteur actuellement interrogé.
+    fn adresse(&self) -> String {
+        self.connexion.adresse.lock().map(|a| a.clone()).unwrap_or_default()
+    }
+
+    /// Quitte le moteur courant et se connecte à un autre ; l'affichage repart de zéro et
+    /// les réglages du nouveau moteur remplacent ceux affichés dès son premier état.
+    ///
+    /// Entrées : adresse normalisée et `true` pour la retenir dans `.predict_connect`.
+    fn changer_de_serveur(&mut self, adresse: String, retenir: bool) {
+        if retenir {
+            self.serveurs.utiliser(&adresse);
+            if let Err(erreur) = self.serveurs.enregistrer(&crate::serveurs::chemin_fichier()) {
+                tracing::warn!("Serveurs récents non enregistrés : {erreur}");
+            }
+        }
+        if adresse == self.adresse() {
+            return;
+        }
+        tracing::info!("IHM : connexion au moteur {adresse}");
+        // Le thread réseau traite la fermeture en file avant de s'arrêter (canal fermé).
+        let _ = self.client.requetes.send(RequeteIhm::FermetureIhm);
+        if let Ok(mut courante) = self.connexion.adresse.lock() {
+            *courante = adresse;
+        }
+        self.client = Self::demarrer_client(&self.connexion);
+
+        self.instance = None;
+        self.generation = None;
+        self.generation_min = 0;
+        self.connecte = false;
+        self.erreur_reseau = None;
+        self.dernier_statut_moteur = None;
+        self.paires.clear();
+        self.journal_alertes.clear();
+        self.selection = None;
+        self.statut.clear();
+        self.nb_messages = 0;
+        self.dernier_message = None;
+        self.ressources = None;
+        self.navigateur = None;
+        self.notifications_moteur = None;
+        self.telegram_configure = false;
+        self.message_reglages.clear();
+    }
+
+    /// Menu « Moteur » : adresse du serveur, saisie d'une autre adresse et serveurs récents.
+    /// Reste utilisable quand le moteur ne répond pas.
+    fn menu_serveur(&mut self, ui: &mut egui::Ui) {
+        let adresse = self.adresse();
+        let interne = self.connexion.adresse_interne.clone();
+        let libelle = if interne.as_deref() == Some(adresse.as_str()) {
+            "moteur local".to_string()
+        } else {
+            adresse.clone()
+        };
+        let couleur = match (self.connecte, self.instance.is_some()) {
+            (true, _) => egui::Color32::GREEN,
+            (false, true) => egui::Color32::RED,
+            (false, false) => egui::Color32::GRAY,
+        };
+        ui.label(egui::RichText::new("●").color(couleur));
+        let mut choisi: Option<(String, bool)> = None;
+        let mut oublie: Option<String> = None;
+        ui.menu_button(format!("🖧 Moteur : {libelle}"), |ui| {
+            ui.set_min_width(300.0);
+            ui.label("Adresse du moteur (IP:port ou nom, port 8765 par défaut) :");
+            let reponse = ui.add(
+                egui::TextEdit::singleline(&mut self.saisie_adresse)
+                    .hint_text("192.168.1.128:8765")
+                    .desired_width(f32::INFINITY),
+            );
+            let entree = reponse.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button("🔌 Se connecter").clicked() || entree {
+                match normaliser_adresse(&self.saisie_adresse) {
+                    Ok(normalisee) => {
+                        self.saisie_adresse = normalisee.clone();
+                        choisi = Some((normalisee, true));
+                    }
+                    Err(erreur) => self.erreur_adresse = Some(erreur),
+                }
+            }
+            if let Some(erreur) = &self.erreur_adresse {
+                ui.label(egui::RichText::new(erreur).color(egui::Color32::LIGHT_RED));
+            }
+
+            if interne.is_some() || !self.serveurs.recents.is_empty() {
+                ui.separator();
+                ui.label(egui::RichText::new("Serveurs récents").weak());
+            }
+            if let Some(interne) = &interne {
+                let actif = *interne == adresse;
+                if ui.selectable_label(actif, "🏠 Moteur local (ce processus)").clicked() {
+                    choisi = Some((interne.clone(), false));
+                }
+            }
+            for serveur in &self.serveurs.recents {
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("✖")
+                        .on_hover_text("Retirer de la liste")
+                        .clicked()
+                    {
+                        oublie = Some(serveur.clone());
+                    }
+                    if ui.selectable_label(*serveur == adresse, serveur).clicked() {
+                        choisi = Some((serveur.clone(), true));
+                    }
+                });
+            }
+        });
+        if let Some(serveur) = oublie {
+            self.serveurs.oublier(&serveur);
+            if let Err(erreur) = self.serveurs.enregistrer(&crate::serveurs::chemin_fichier()) {
+                tracing::warn!("Serveurs récents non enregistrés : {erreur}");
+            }
+        }
+        if let Some((serveur, retenir)) = choisi {
+            self.erreur_adresse = None;
+            self.changer_de_serveur(serveur, retenir);
+            ui.close();
         }
     }
 
@@ -990,13 +1152,17 @@ impl eframe::App for ApplicationCryptobot {
 
         // 2. BARRE SUPÉRIEURE : Sélection du mode & Seuil
         egui::Panel::top("en_tete").show(ui, |ui| {
+            // Le choix du moteur reste actif même quand il ne répond pas.
+            ui.horizontal(|ui| {
+                ui.heading("⚡ Détecteur de Tendances Crypto H24");
+                ui.separator();
+                self.menu_serveur(ui);
+            });
             // Commandes grisées tant que le moteur ne répond pas.
             if !self.connecte {
                 ui.disable();
             }
             ui.horizontal(|ui| {
-                ui.heading("⚡ Détecteur de Tendances Crypto H24");
-                ui.separator();
 
                 if matches!(
                     self.mode_actif,
