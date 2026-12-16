@@ -9,3 +9,4 @@
 /predict*.log
 .DS_Store
 /dist
+/.predict_vue

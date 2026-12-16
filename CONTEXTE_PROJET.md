@@ -71,6 +71,7 @@ src/
 ├── serveurs.rs   Adresses des moteurs : validation de la saisie, serveurs récents (.predict_connect).
 ├── ui.rs          IHM eframe/egui 0.36 (`ApplicationCryptobot`) ; aussi les types partagés
 │                  `ModeExecution`, `CommandeMoteur`, `NotificationMoteur`, `SignalVisuel`.
+├── ui/vues.rs     Les quatre vues de l'IHM et leurs palettes (`Vue`, `Palette`).
 ├── core/
 │   ├── models.rs  (module `modeles`) `Bougie`, `Tendance`, `AnalyseTechnique`.
 │   └── scoring.rs `calculer_score` (0/40/70/100).
@@ -121,8 +122,13 @@ Pour chaque paire, sur l'historique de bougies (préchauffage 200 bougies, plafo
 - Résultat : `SignalVisuel` (prix, score, ADX, DI+/DI−, pente, RSI, ratio volume, tendance,
   niveau et sens, tendance confirmée, vigilance générale, signaux actifs, famille, sources,
   synthétique, unité, horodatage, génération). Nouveaux champs en `#[serde(default)]`.
-- IHM : cartes regroupées par famille, tous les indicateurs affichés avec une description au
-  survol, bandeau de vigilance générale, niveau et signaux dans le journal des alertes.
+- IHM : quatre vues interchangeables à chaud depuis l'en-tête (retenues dans `.predict_vue`) :
+  **Cockpit** (sombre, une ligne par paire), **Cartes** (claires, mini-courbe des derniers prix
+  reçus), **Matrice** (une colonne par indicateur) et **Mini** (fenêtre de 380 × 680 toujours
+  au premier plan). Paires regroupées par famille, description de chaque indicateur au survol,
+  panneau de détail à droite (tous les indicateurs et les réglages de la paire), bandeau de
+  vigilance générale, niveau et signaux dans le journal. Les réglages se déplient par
+  « ⚙ Réglages » ; les flux se choisissent dans « 📡 Flux ».
 
 Réglages par paire (`parametres.toml`, prioritaire sur `[strategy]` de `config.toml`) :
 section `[defaut]` + sections `[paires.<SYMBOLE>]`, clés `timeframe`, `min_score_alert`,

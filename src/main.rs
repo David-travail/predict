@@ -539,7 +539,9 @@ fn lancer_ihm(
     let fournisseurs = config.sources_donnees.fournisseurs.clone();
     let symboles = config.paires.toutes();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 600.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([360.0, 420.0]),
         ..Default::default()
     };
     info!(

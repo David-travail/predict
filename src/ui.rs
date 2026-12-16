@@ -1,3 +1,5 @@
+mod vues;
+
 use crate::client::{ClientMoteur, RetourReseau};
 use crate::config::{
     ChoixNotifications, ConfigurationDetection, ConfigurationStrategie, ModeAdx,
@@ -13,9 +15,10 @@ use crate::protocole::{
 use crate::serveurs::{ServeursConnus, normaliser_adresse};
 use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use vues::{ActionVue, DonneesVue, Palette, Vue};
 
 /// Alertes conservées dans le journal affiché.
 const JOURNAL_ALERTES_MAX: usize = 5000;
@@ -116,12 +119,18 @@ const UNITES_TEMPS: &[&str] = &[
     "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d",
 ];
 
-/// Prix à 2 décimales avec les milliers séparés par une espace (ex. `12 345.67`).
+/// Prix avec les milliers séparés par une espace (ex. `12 345.67`).
 ///
 /// Entrée : prix numérique.
-/// Sortie : prix formaté avec deux décimales.
+/// Sortie : prix formaté avec deux décimales à partir de 10, et assez de décimales en dessous
+/// pour garder environ cinq chiffres significatifs (ex. `0.031199`, `0.000016800`).
 fn formater_prix(prix: f64) -> String {
-    let texte = format!("{prix:.2}");
+    let decimales = if prix.abs() >= 10.0 || prix == 0.0 {
+        2
+    } else {
+        (4 - prix.abs().log10().floor() as i32).clamp(2, 10) as usize
+    };
+    let texte = format!("{prix:.decimales$}");
     let (signe, reste) = texte
         .strip_prefix('-')
         .map_or(("", texte.as_str()), |r| ("-", r));
@@ -154,6 +163,12 @@ fn formater_paire(symbole: &str) -> String {
                 .strip_suffix(devise)
                 .filter(|crypto| !crypto.is_empty())
                 .map(|crypto| format!("{crypto} / {devise}"))
+        })
+        .or_else(|| {
+            symbole
+                .strip_suffix("BTC")
+                .filter(|crypto| !crypto.is_empty())
+                .map(|crypto| format!("{crypto} / BTC"))
         })
         .unwrap_or_else(|| symbole.to_string())
 }
@@ -338,6 +353,22 @@ pub struct ApplicationCryptobot {
     notifications_moteur: Option<ChoixNotifications>,
     /// Vrai si le moteur a un jeton et un chat Telegram.
     telegram_configure: bool,
+    /// Vue affichée, changée à chaud depuis l'en-tête.
+    vue: Vue,
+    /// Vue à retrouver en quittant la vue Mini.
+    vue_precedente: Vue,
+    /// Vue dont la palette est appliquée (`None` : à appliquer).
+    theme_applique: Option<Vue>,
+    /// Taille de la fenêtre avant le passage en vue Mini.
+    taille_normale: Option<egui::Vec2>,
+    /// Vrai tant que la taille et le niveau de la fenêtre de départ restent à régler.
+    fenetre_a_regler: bool,
+    /// Barre des réglages dépliée.
+    reglages_ouverts: bool,
+    /// Paire dont le détail est ouvert.
+    paire_choisie: Option<String>,
+    /// Derniers prix reçus de chaque paire (mini-courbes).
+    historique_prix: HashMap<String, VecDeque<f64>>,
 }
 
 /// Liste triée des paires proposées : celles suivies et celles qui ont un réglage propre.
@@ -437,6 +468,14 @@ impl ApplicationCryptobot {
             notifications: ChoixNotifications::default(),
             notifications_moteur: None,
             telegram_configure: false,
+            vue: Vue::charger(),
+            vue_precedente: Vue::Cockpit,
+            theme_applique: None,
+            taille_normale: None,
+            fenetre_a_regler: true,
+            reglages_ouverts: false,
+            paire_choisie: None,
+            historique_prix: HashMap::new(),
         }
     }
 
@@ -494,6 +533,7 @@ impl ApplicationCryptobot {
         self.erreur_reseau = None;
         self.dernier_statut_moteur = None;
         self.paires.clear();
+        self.historique_prix.clear();
         self.journal_alertes.clear();
         self.selection = None;
         self.statut.clear();
@@ -521,7 +561,7 @@ impl ApplicationCryptobot {
             (false, true) => egui::Color32::RED,
             (false, false) => egui::Color32::GRAY,
         };
-        ui.label(egui::RichText::new("●").color(couleur));
+        vues::point(ui, couleur);
         let mut choisi: Option<(String, bool)> = None;
         let mut oublie: Option<String> = None;
         ui.menu_button(format!("🖧 Moteur : {libelle}"), |ui| {
@@ -654,6 +694,15 @@ impl ApplicationCryptobot {
             .into_iter()
             .map(|signal| (signal.symbole.clone(), signal))
             .collect();
+        for (symbole, signal) in &self.paires {
+            let points = self.historique_prix.entry(symbole.clone()).or_default();
+            if points.back() != Some(&signal.prix) && signal.prix > 0.0 {
+                points.push_back(signal.prix);
+                if points.len() > vues::POINTS_COURBE {
+                    points.pop_front();
+                }
+            }
+        }
         self.nb_messages = etat.nb_messages;
         self.dernier_message = etat
             .dernier_message_il_y_a_ms
@@ -727,11 +776,52 @@ impl ApplicationCryptobot {
         // Les états de la session courante qui arrivent encore sont ignorés.
         self.generation_min = self.generation.map_or(0, |g| g + 1);
         self.paires.clear();
+        self.historique_prix.clear();
         self.journal_alertes.clear();
         self.selection = None;
         self.statut.clear();
         self.nb_messages = 0;
         self.dernier_message = None;
+    }
+
+    /// Vrai si le flux en direct a donné des nouvelles depuis moins d'une minute.
+    fn flux_vivant(&self) -> bool {
+        self.dernier_message
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60))
+    }
+
+    /// Passe à une autre vue sans relancer le client.
+    ///
+    /// Entrées : contexte egui et vue voulue.
+    /// Sortie : aucune ; la fenêtre rétrécit et passe au premier plan pour la vue Mini, et
+    /// reprend sa taille en la quittant. Le choix est retenu pour le prochain lancement.
+    fn changer_de_vue(&mut self, ctx: &egui::Context, nouvelle: Vue) {
+        if nouvelle == self.vue {
+            return;
+        }
+        if nouvelle == Vue::Mini {
+            self.vue_precedente = self.vue;
+            self.taille_normale = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size());
+            self.regler_fenetre(ctx, true);
+        } else if self.vue == Vue::Mini {
+            self.regler_fenetre(ctx, false);
+        }
+        self.vue = nouvelle;
+        self.vue.enregistrer();
+    }
+
+    /// Taille et niveau de la fenêtre : petite et au premier plan pour la vue Mini.
+    fn regler_fenetre(&self, ctx: &egui::Context, mini: bool) {
+        let (taille, niveau) = if mini {
+            (vues::TAILLE_MINI, egui::WindowLevel::AlwaysOnTop)
+        } else {
+            (
+                self.taille_normale.unwrap_or(vues::TAILLE_NORMALE),
+                egui::WindowLevel::Normal,
+            )
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(taille));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(niveau));
     }
 
     /// Transmet une requête au thread réseau.
@@ -1127,30 +1217,11 @@ fn aide_signal(signal: SignalPrecoce, d: &ConfigurationDetection) -> String {
     }
 }
 
-/// Couleur d'un sens d'alerte.
-fn couleur_direction(direction: Option<DirectionAlerte>) -> egui::Color32 {
-    match direction {
-        Some(DirectionAlerte::Hausse) => egui::Color32::from_rgb(80, 160, 255),
-        Some(DirectionAlerte::Baisse) => egui::Color32::LIGHT_RED,
-        None => egui::Color32::GRAY,
-    }
-}
-
 /// Flèche d'un sens d'alerte.
 fn fleche(direction: DirectionAlerte) -> &'static str {
     match direction {
         DirectionAlerte::Hausse => "📈",
         DirectionAlerte::Baisse => "📉",
-    }
-}
-
-/// Couleur d'un niveau d'alerte.
-fn couleur_niveau(niveau: NiveauAlerte, direction: Option<DirectionAlerte>) -> egui::Color32 {
-    match niveau {
-        NiveauAlerte::Calme => egui::Color32::GREEN,
-        NiveauAlerte::Observation => egui::Color32::GRAY,
-        NiveauAlerte::VigilanceGenerale => egui::Color32::from_rgb(255, 150, 40),
-        NiveauAlerte::Vigilance | NiveauAlerte::Confirme => couleur_direction(direction),
     }
 }
 
@@ -1185,18 +1256,23 @@ fn ligne_indicateur(
 
 /// Affiche tous les indicateurs d'une paire : niveau, confirmation, détection précoce, score.
 ///
-/// Entrées : interface, dernier signal de la paire et réglages résolus de la paire.
+/// Entrées : interface, palette de la vue, dernier signal de la paire et ses réglages résolus.
 /// Sortie : aucune.
-fn afficher_indicateurs(ui: &mut egui::Ui, signal: &SignalVisuel, strat: &ConfigurationStrategie) {
-    let ok = egui::Color32::GREEN;
-    let eteint = egui::Color32::DARK_GRAY;
+fn afficher_indicateurs(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    signal: &SignalVisuel,
+    strat: &ConfigurationStrategie,
+) {
+    let ok = p.calme;
+    let eteint = p.texte_faible;
 
     // Niveau d'alerte
     ui.label(
         egui::RichText::new(texte_niveau(signal))
             .strong()
             .size(15.0)
-            .color(couleur_niveau(signal.niveau, signal.direction_alerte)),
+            .color(p.niveau(signal.niveau, signal.direction_alerte)),
     )
     .on_hover_text(AIDE_NIVEAUX);
 
@@ -1210,16 +1286,12 @@ fn afficher_indicateurs(ui: &mut egui::Ui, signal: &SignalVisuel, strat: &Config
     } else {
         format!("📡 Sources : {}", signal.sources.join(", "))
     };
-    ui.label(
-        egui::RichText::new(sources)
-            .small()
-            .color(egui::Color32::GRAY),
-    )
-    .on_hover_text(
-        "Plateformes dont les bougies sont agrégées pour cette paire.\n\
+    ui.label(egui::RichText::new(sources).small().color(p.texte_faible))
+        .on_hover_text(
+            "Plateformes dont les bougies sont agrégées pour cette paire.\n\
              Une paire calculée est obtenue bougie par bougie à partir de deux paires réelles \
              (approximation : pas de volume, mèches estimées).",
-    );
+        );
 
     ui.add_space(4.0);
     ui.label(egui::RichText::new("Confirmation").strong())
@@ -1234,16 +1306,12 @@ fn afficher_indicateurs(ui: &mut egui::Ui, signal: &SignalVisuel, strat: &Config
     };
     ui.label(
         egui::RichText::new(format!("Tendance confirmée : {confirmee}"))
-            .color(couleur_direction(signal.tendance_confirmee)),
+            .color(p.direction(signal.tendance_confirmee)),
     )
     .on_hover_text(AIDE_TENDANCE_CONFIRMEE);
 
     // Tendance EMA / Supertrend
-    let couleur_tendance = match signal.tendance {
-        Tendance::Haussiere => egui::Color32::GREEN,
-        Tendance::Baissiere => egui::Color32::LIGHT_RED,
-        Tendance::Neutre => egui::Color32::GRAY,
-    };
+    let couleur_tendance = p.tendance(signal.tendance);
     let f = &strat.filtre_macro;
     let aide_tendance = format!(
         "{AIDE_EMA}\n\nRéglage : EMA {}{}.",
@@ -1335,8 +1403,8 @@ fn afficher_indicateurs(ui: &mut egui::Ui, signal: &SignalVisuel, strat: &Config
         None => "RSI : —".to_string(),
     };
     let zone_rsi = match signal.rsi {
-        Some(r) if r >= 70.0 => Some(("suracheté", egui::Color32::LIGHT_RED)),
-        Some(r) if r <= 30.0 => Some(("survendu", egui::Color32::from_rgb(80, 160, 255))),
+        Some(r) if r >= 70.0 => Some(("suracheté", p.baisse)),
+        Some(r) if r <= 30.0 => Some(("survendu", p.hausse)),
         _ => None,
     };
     ligne_indicateur(
@@ -1357,7 +1425,7 @@ fn afficher_indicateurs(ui: &mut egui::Ui, signal: &SignalVisuel, strat: &Config
             let (etat, couleur) = match actif {
                 Some(s) => (
                     format!("{} {}", fleche(s.direction), s.direction.libelle()),
-                    couleur_direction(Some(s.direction)),
+                    p.direction(Some(s.direction)),
                 ),
                 None => ("—".to_string(), eteint),
             };
@@ -1375,11 +1443,11 @@ fn afficher_indicateurs(ui: &mut egui::Ui, signal: &SignalVisuel, strat: &Config
     ui.label(format!("Score : {}/100", signal.score))
         .on_hover_text(AIDE_SCORE);
     let couleur_barre = if signal.score >= strat.score_min_alerte.min(100) as u8 {
-        egui::Color32::GREEN
+        p.calme
     } else if signal.score >= 50 {
-        egui::Color32::YELLOW
+        p.vigilance
     } else {
-        egui::Color32::GRAY
+        p.texte_faible
     };
     ui.add(
         egui::ProgressBar::new(signal.score as f32 / 100.0)
@@ -1608,302 +1676,395 @@ impl eframe::App for ApplicationCryptobot {
         // Le thread réseau réveille l'IHM à chaque retour ; ce délai fait avancer l'âge affiché.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
 
+        // Vue : palette, fenêtre de départ, et vue Mini qui remplace toute l'interface.
+        if self.theme_applique != Some(self.vue) {
+            self.vue.palette().appliquer(&ctx);
+            self.theme_applique = Some(self.vue);
+        }
+        if self.fenetre_a_regler {
+            self.fenetre_a_regler = false;
+            if self.vue == Vue::Mini {
+                self.regler_fenetre(&ctx, true);
+            }
+        }
+        let p = self.vue.palette();
+        if self.vue == Vue::Mini {
+            let en_direct = self.flux_vivant();
+            let action = egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(p.fond).inner_margin(14))
+                .show(ui, |ui| {
+                    let donnees = DonneesVue {
+                        palette: &p,
+                        paires: &self.paires,
+                        parametrages: &self.parametrages,
+                        choisie: self.paire_choisie.as_deref(),
+                        historique: &self.historique_prix,
+                    };
+                    vues::mini(ui, &donnees, en_direct)
+                })
+                .inner;
+            if let Some(ActionVue::Agrandir(paire)) = action {
+                if paire.is_some() {
+                    self.paire_choisie = paire;
+                }
+                self.changer_de_vue(&ctx, self.vue_precedente);
+            }
+            return;
+        }
+        let mut nouvelle_vue: Option<Vue> = None;
+
         let mode_avant = self.mode_actif;
         let mut parcourir: Option<String> = None;
         let mut lancer_test = false;
         let mut fournisseurs_modifies = false;
 
-        // 2. BARRE SUPÉRIEURE : Sélection du mode & Seuil
-        egui::Panel::top("en_tete").show(ui, |ui| {
-            // Le choix du moteur reste actif même quand il ne répond pas.
-            ui.horizontal(|ui| {
-                ui.heading("⚡ Détecteur de Tendances Crypto H24");
-                ui.separator();
-                self.menu_serveur(ui);
-            });
-            // Commandes grisées tant que le moteur ne répond pas.
-            if !self.connecte {
-                ui.disable();
-            }
-            ui.horizontal(|ui| {
-                if matches!(
-                    self.mode_actif,
-                    ModeExecution::TempsReel | ModeExecution::Simulation
-                ) {
-                    let (couleur, texte) = match self.dernier_message {
-                        None => (egui::Color32::GRAY, "En attente de messages".to_string()),
-                        Some(t) => {
-                            let age = t.elapsed().as_secs();
-                            let couleur = match age {
-                                0..=9 => egui::Color32::GREEN,
-                                10..=59 => egui::Color32::GOLD,
-                                _ => egui::Color32::RED,
-                            };
-                            (
-                                couleur,
-                                format!("{} msg | dernier il y a {} s", self.nb_messages, age),
+        // 2. EN-TÊTE : vue, moteur, mode, flux, Telegram, réglages
+        egui::Panel::top("en_tete")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.fond)
+                    .inner_margin(egui::Margin::symmetric(16, 10)),
+            )
+            .show(ui, |ui| {
+                // Le choix de la vue et du moteur reste actif même quand le moteur ne répond pas.
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Predict")
+                            .strong()
+                            .size(19.0)
+                            .color(p.texte),
+                    );
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(p.surface)
+                        .corner_radius(8.0)
+                        .inner_margin(3)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for v in Vue::TOUTES {
+                                    let choisie = v == self.vue;
+                                    let bouton = egui::Button::new(
+                                        egui::RichText::new(v.libelle()).color(if choisie {
+                                            p.texte
+                                        } else {
+                                            p.texte_doux
+                                        }),
+                                    )
+                                    .fill(if choisie {
+                                        p.surface_forte
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    })
+                                    .stroke(egui::Stroke::NONE);
+                                    if ui.add(bouton).on_hover_text(v.aide()).clicked() {
+                                        nouvelle_vue = Some(v);
+                                    }
+                                }
+                            });
+                        });
+                    ui.add_space(6.0);
+                    self.menu_serveur(ui);
+                    if let Some(r) = self.ressources {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(texte_ressources(&r))
+                                    .small()
+                                    .color(p.texte_faible),
                             )
-                        }
-                    };
-                    ui.label(egui::RichText::new("●").color(couleur));
-                    ui.label(texte);
+                            .on_hover_text(
+                                "Occupation du processus serveur (mise à jour toutes les 2 s)",
+                            );
+                        });
+                    }
+                });
+                // Commandes grisées tant que le moteur ne répond pas.
+                if !self.connecte {
+                    ui.disable();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if matches!(
+                        self.mode_actif,
+                        ModeExecution::TempsReel | ModeExecution::Simulation
+                    ) {
+                        let (couleur, texte) = match self.dernier_message {
+                            None => (p.texte_faible, "En attente de messages".to_string()),
+                            Some(t) => {
+                                let age = t.elapsed().as_secs();
+                                let couleur = match age {
+                                    0..=9 => p.calme,
+                                    10..=59 => p.vigilance,
+                                    _ => p.baisse,
+                                };
+                                (
+                                    couleur,
+                                    format!("{} msg · dernier il y a {} s", self.nb_messages, age),
+                                )
+                            }
+                        };
+                        vues::point(ui, couleur);
+                        ui.label(egui::RichText::new(texte).color(p.texte_doux))
+                            .on_hover_text("Messages reçus du flux en direct depuis le lancement");
+                        ui.separator();
+                    }
+
+                    egui::ComboBox::from_id_salt("mode")
+                        .selected_text(match self.mode_actif {
+                            ModeExecution::TempsReel => "Temps réel (multi-sources)",
+                            ModeExecution::Simulation => "Simulation locale",
+                            ModeExecution::BacktestPeriode => "Test historique (REST)",
+                            ModeExecution::BacktestFichier => "Fichier local (JSON)",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (mode, libelle) in [
+                                (ModeExecution::TempsReel, "Temps réel (multi-sources)"),
+                                (ModeExecution::Simulation, "Simulation locale"),
+                                (ModeExecution::BacktestPeriode, "Test historique (REST)"),
+                                (ModeExecution::BacktestFichier, "Fichier local (JSON)"),
+                            ] {
+                                ui.selectable_value(&mut self.mode_actif, mode, libelle);
+                            }
+                        })
+                        .response
+                        .on_hover_text("Mode d'analyse du moteur");
+
+                    if self.mode_actif == ModeExecution::TempsReel {
+                        ui.menu_button("📡 Flux", |ui| {
+                            ui.label(
+                                egui::RichText::new("Plateformes interrogées")
+                                    .small()
+                                    .color(p.texte_faible),
+                            );
+                            for (fournisseur, libelle) in [
+                                (Fournisseur::Binance, "Binance"),
+                                (Fournisseur::Kraken, "Kraken"),
+                                (Fournisseur::Coinbase, "Coinbase"),
+                            ] {
+                                let mut actif = self.fournisseurs.contains(&fournisseur);
+                                if ui
+                                    .add_enabled(
+                                        !actif || self.fournisseurs.len() > 1,
+                                        egui::Checkbox::new(&mut actif, libelle),
+                                    )
+                                    .changed()
+                                {
+                                    if actif {
+                                        if !self.fournisseurs.contains(&fournisseur) {
+                                            self.fournisseurs.push(fournisseur);
+                                        }
+                                    } else {
+                                        self.fournisseurs.retain(|f| *f != fournisseur);
+                                    }
+                                    fournisseurs_modifies = true;
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("Plateformes dont les bougies sont agrégées");
+                    }
+                    self.menu_notifications(ui);
+                    ui.toggle_value(&mut self.reglages_ouverts, "⚙ Réglages")
+                        .on_hover_text(
+                            "Affiche les réglages des indicateurs (défaut ou par paire)",
+                        );
+                });
+
+                // Barre de sous-menu dynamique pour le Backtest / Test
+                if self.mode_actif == ModeExecution::BacktestPeriode
+                    || self.mode_actif == ModeExecution::BacktestFichier
+                {
                     ui.separator();
+                    ui.vertical(|ui| {
+                        if self.mode_actif == ModeExecution::BacktestPeriode {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Début (AAAA-MM-JJ) :");
+                                ui.text_edit_singleline(&mut self.date_debut);
+                                if ui
+                                    .button("📅")
+                                    .on_hover_text("Choisir la date de début")
+                                    .clicked()
+                                {
+                                    if let Ok(date) =
+                                        NaiveDate::parse_from_str(&self.date_debut, "%Y-%m-%d")
+                                    {
+                                        self.date_debut_mois =
+                                            NaiveDate::from_ymd_opt(date.year(), date.month(), 1)
+                                                .unwrap();
+                                    }
+                                    self.calendrier_debut_ouvert = true;
+                                }
+                                ui.label("Fin (AAAA-MM-JJ) :");
+                                ui.text_edit_singleline(&mut self.date_fin);
+                                if ui
+                                    .button("📅")
+                                    .on_hover_text("Choisir la date de fin")
+                                    .clicked()
+                                {
+                                    if let Ok(date) =
+                                        NaiveDate::parse_from_str(&self.date_fin, "%Y-%m-%d")
+                                    {
+                                        self.date_fin_mois =
+                                            NaiveDate::from_ymd_opt(date.year(), date.month(), 1)
+                                                .unwrap();
+                                    }
+                                    self.calendrier_fin_ouvert = true;
+                                }
+                            });
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Chemin fichier test :");
+                                ui.text_edit_singleline(&mut self.chemin_fichier_test);
+                                if ui
+                                    .button("📂 Parcourir...")
+                                    .on_hover_text("Fichiers de la machine du moteur")
+                                    .clicked()
+                                {
+                                    parcourir = Some(dossier_de(&self.chemin_fichier_test));
+                                }
+                            });
+                        }
+
+                        ui.label("Paires à jouer :");
+                        let mut selection = self.symboles_test.clone();
+                        ui.horizontal_wrapped(|ui| {
+                            for symbole in &self.symboles_test_disponibles {
+                                let mut coche = selection.contains(&symbole.to_uppercase());
+                                if ui.checkbox(&mut coche, formater_paire(symbole)).changed() {
+                                    if coche {
+                                        selection.insert(symbole.to_uppercase());
+                                    } else {
+                                        selection.remove(&symbole.to_uppercase());
+                                    }
+                                }
+                            }
+                        });
+                        self.symboles_test = selection;
+
+                        if ui.button("▶ Charger & Lancer l'Analyse").clicked() {
+                            lancer_test = true;
+                        }
+                    });
                 }
 
-                // Menu déroulant pour le choix du mode
-                egui::ComboBox::from_label("Mode")
-                    .selected_text(match self.mode_actif {
-                        ModeExecution::TempsReel => "🔴 Temps Réel (multi-sources)",
-                        ModeExecution::Simulation => "🟡 Simulation Locale",
-                        ModeExecution::BacktestPeriode => "🔵 Test Historique (REST)",
-                        ModeExecution::BacktestFichier => "📁 Fichier Local (JSON)",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.mode_actif,
-                            ModeExecution::TempsReel,
-                            "🔴 Temps Réel (multi-sources)",
-                        );
-                        ui.selectable_value(
-                            &mut self.mode_actif,
-                            ModeExecution::Simulation,
-                            "🟡 Simulation Locale",
-                        );
-                        ui.selectable_value(
-                            &mut self.mode_actif,
-                            ModeExecution::BacktestPeriode,
-                            "🔵 Test Historique (REST)",
-                        );
-                        ui.selectable_value(
-                            &mut self.mode_actif,
-                            ModeExecution::BacktestFichier,
-                            "📁 Fichier Local (JSON)",
-                        );
-                    });
-
-                ui.separator();
-                self.menu_notifications(ui);
-            });
-
-            if self.mode_actif == ModeExecution::TempsReel {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Flux de données :");
-                    for (fournisseur, libelle) in [
-                        (Fournisseur::Binance, "Binance"),
-                        (Fournisseur::Kraken, "Kraken"),
-                        (Fournisseur::Coinbase, "Coinbase"),
-                    ] {
-                        let mut actif = self.fournisseurs.contains(&fournisseur);
-                        if ui
-                            .add_enabled(
-                                !actif || self.fournisseurs.len() > 1,
-                                egui::Checkbox::new(&mut actif, libelle),
-                            )
-                            .changed()
-                        {
-                            if actif {
-                                if !self.fournisseurs.contains(&fournisseur) {
-                                    self.fournisseurs.push(fournisseur);
-                                }
-                            } else {
-                                self.fournisseurs.retain(|f| *f != fournisseur);
-                            }
-                            fournisseurs_modifies = true;
-                        }
-                    }
-                });
-            }
-
-            // Barre de sous-menu dynamique pour le Backtest / Test
-            if self.mode_actif == ModeExecution::BacktestPeriode
-                || self.mode_actif == ModeExecution::BacktestFichier
-            {
-                ui.separator();
-                ui.vertical(|ui| {
-                    if self.mode_actif == ModeExecution::BacktestPeriode {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Début (AAAA-MM-JJ) :");
-                            ui.text_edit_singleline(&mut self.date_debut);
-                            if ui
-                                .button("📅")
-                                .on_hover_text("Choisir la date de début")
-                                .clicked()
-                            {
-                                if let Ok(date) =
-                                    NaiveDate::parse_from_str(&self.date_debut, "%Y-%m-%d")
-                                {
-                                    self.date_debut_mois =
-                                        NaiveDate::from_ymd_opt(date.year(), date.month(), 1)
-                                            .unwrap();
-                                }
-                                self.calendrier_debut_ouvert = true;
-                            }
-                            ui.label("Fin (AAAA-MM-JJ) :");
-                            ui.text_edit_singleline(&mut self.date_fin);
-                            if ui
-                                .button("📅")
-                                .on_hover_text("Choisir la date de fin")
-                                .clicked()
-                            {
-                                if let Ok(date) =
-                                    NaiveDate::parse_from_str(&self.date_fin, "%Y-%m-%d")
-                                {
-                                    self.date_fin_mois =
-                                        NaiveDate::from_ymd_opt(date.year(), date.month(), 1)
-                                            .unwrap();
-                                }
-                                self.calendrier_fin_ouvert = true;
-                            }
-                        });
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Chemin fichier test :");
-                            ui.text_edit_singleline(&mut self.chemin_fichier_test);
-                            if ui
-                                .button("📂 Parcourir...")
-                                .on_hover_text("Fichiers de la machine du moteur")
-                                .clicked()
-                            {
-                                parcourir = Some(dossier_de(&self.chemin_fichier_test));
-                            }
-                        });
-                    }
-
-                    ui.label("Paires à jouer :");
-                    let mut selection = self.symboles_test.clone();
+                if self.reglages_ouverts {
+                    // Paramètres de calcul : appliqués par « Appliquer » (relance le mode courant)
+                    ui.separator();
+                    let mut actions: Vec<ActionReglages> = Vec::new();
                     ui.horizontal_wrapped(|ui| {
-                        for symbole in &self.symboles_test_disponibles {
-                            let mut coche = selection.contains(&symbole.to_uppercase());
-                            if ui.checkbox(&mut coche, formater_paire(symbole)).changed() {
-                                if coche {
-                                    selection.insert(symbole.to_uppercase());
-                                } else {
-                                    selection.remove(&symbole.to_uppercase());
+                        ui.label("Réglages :");
+                        egui::ComboBox::from_id_salt("portee")
+                            .selected_text(libelle_portee(&self.portee))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.portee, Portee::Generique, "Défaut")
+                                    .on_hover_text("S'applique aux paires sans réglage propre");
+                                for symbole in &self.symboles_test_disponibles {
+                                    let propre = self.parametrages.paires.contains_key(symbole);
+                                    let texte = if propre {
+                                        format!("{symbole} ★")
+                                    } else {
+                                        symbole.clone()
+                                    };
+                                    ui.selectable_value(
+                                        &mut self.portee,
+                                        Portee::Paire(symbole.clone()),
+                                        texte,
+                                    );
                                 }
+                            });
+                        if matches!(self.portee, Portee::Paire(_)) {
+                            let propre = self.parametrages.a_un_reglage_propre(&self.portee);
+                            ui.label(if propre {
+                                "(réglage propre ★)"
+                            } else {
+                                "(suit le défaut)"
+                            });
+                            if ui
+                                .add_enabled(propre, egui::Button::new("↺ Revenir au défaut"))
+                                .clicked()
+                            {
+                                actions.push(ActionReglages::RevenirAuDefaut(self.portee.clone()));
                             }
                         }
-                    });
-                    self.symboles_test = selection;
-
-                    if ui.button("▶ Charger & Lancer l'Analyse").clicked() {
-                        lancer_test = true;
-                    }
-                });
-            }
-
-            // Paramètres de calcul : appliqués par « Appliquer » (relance le mode courant)
-            ui.separator();
-            let mut actions: Vec<ActionReglages> = Vec::new();
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Réglages :");
-                egui::ComboBox::from_id_salt("portee")
-                    .selected_text(libelle_portee(&self.portee))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.portee, Portee::Generique, "Défaut")
-                            .on_hover_text("S'applique aux paires sans réglage propre");
-                        for symbole in &self.symboles_test_disponibles {
-                            let propre = self.parametrages.paires.contains_key(symbole);
-                            let texte = if propre {
-                                format!("{symbole} ★")
+                        ui.separator();
+                        if ui
+                            .button("📋 Copier")
+                            .on_hover_text("Copie ces réglages pour les coller sur une autre paire")
+                            .clicked()
+                        {
+                            actions.push(ActionReglages::Copier(self.portee.clone()));
+                        }
+                        let collage_possible = self.presse_papiers.is_some();
+                        let texte_coller = match &self.presse_papiers {
+                            Some((source, _)) => format!("📥 Coller « {source} »"),
+                            None => "📥 Coller".to_string(),
+                        };
+                        if ui
+                            .add_enabled(collage_possible, egui::Button::new(texte_coller))
+                            .clicked()
+                        {
+                            actions.push(ActionReglages::Coller(self.portee.clone()));
+                        }
+                        if ui
+                            .button("⇉ Copier vers…")
+                            .on_hover_text("Copie ces réglages vers plusieurs paires")
+                            .clicked()
+                        {
+                            self.copie_vers = Some(HashSet::new());
+                        }
+                        ui.separator();
+                        let non_sauvegarde = self.parametrages != self.parametrages_sauvegardes;
+                        if ui
+                            .button(if non_sauvegarde {
+                                "💾 Sauvegarder *"
                             } else {
-                                symbole.clone()
-                            };
-                            ui.selectable_value(
-                                &mut self.portee,
-                                Portee::Paire(symbole.clone()),
-                                texte,
+                                "💾 Sauvegarder"
+                            })
+                            .on_hover_text(
+                                "Écrit les réglages dans parametres.toml (rechargés au démarrage)",
+                            )
+                            .clicked()
+                        {
+                            actions.push(ActionReglages::Sauvegarder);
+                        }
+                        if non_sauvegarde {
+                            ui.label(
+                                egui::RichText::new("● modifications non sauvegardées")
+                                    .color(egui::Color32::from_rgb(200, 120, 0)),
+                            );
+                        } else if !self.message_reglages.is_empty() {
+                            ui.label(
+                                egui::RichText::new(&self.message_reglages)
+                                    .color(egui::Color32::GRAY),
                             );
                         }
                     });
-                if matches!(self.portee, Portee::Paire(_)) {
-                    let propre = self.parametrages.a_un_reglage_propre(&self.portee);
-                    ui.label(if propre {
-                        "(réglage propre ★)"
-                    } else {
-                        "(suit le défaut)"
+
+                    let mut s = self.parametrages.lire(&self.portee);
+                    let avant = s.clone();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::Slider::new(&mut s.score_min_alerte, 0..=100)
+                                .text("Seuil d'alerte"),
+                        );
+                        ui.separator();
+                        editeur_indicateurs(ui, &mut s, false);
+                        ui.separator();
+                        if ui
+                            .button("✔ Appliquer")
+                            .on_hover_text("Relance l'analyse avec ces réglages")
+                            .clicked()
+                        {
+                            lancer_test = true;
+                        }
                     });
-                    if ui
-                        .add_enabled(propre, egui::Button::new("↺ Revenir au défaut"))
-                        .clicked()
-                    {
-                        actions.push(ActionReglages::RevenirAuDefaut(self.portee.clone()));
+                    if s != avant {
+                        self.parametrages.ecrire(&self.portee, s);
+                    }
+                    for action in actions {
+                        self.executer_action_reglages(action);
                     }
                 }
-                ui.separator();
-                if ui
-                    .button("📋 Copier")
-                    .on_hover_text("Copie ces réglages pour les coller sur une autre paire")
-                    .clicked()
-                {
-                    actions.push(ActionReglages::Copier(self.portee.clone()));
-                }
-                let collage_possible = self.presse_papiers.is_some();
-                let texte_coller = match &self.presse_papiers {
-                    Some((source, _)) => format!("📥 Coller « {source} »"),
-                    None => "📥 Coller".to_string(),
-                };
-                if ui
-                    .add_enabled(collage_possible, egui::Button::new(texte_coller))
-                    .clicked()
-                {
-                    actions.push(ActionReglages::Coller(self.portee.clone()));
-                }
-                if ui
-                    .button("⇉ Copier vers…")
-                    .on_hover_text("Copie ces réglages vers plusieurs paires")
-                    .clicked()
-                {
-                    self.copie_vers = Some(HashSet::new());
-                }
-                ui.separator();
-                let non_sauvegarde = self.parametrages != self.parametrages_sauvegardes;
-                if ui
-                    .button(if non_sauvegarde {
-                        "💾 Sauvegarder *"
-                    } else {
-                        "💾 Sauvegarder"
-                    })
-                    .on_hover_text(
-                        "Écrit les réglages dans parametres.toml (rechargés au démarrage)",
-                    )
-                    .clicked()
-                {
-                    actions.push(ActionReglages::Sauvegarder);
-                }
-                if non_sauvegarde {
-                    ui.label(
-                        egui::RichText::new("● modifications non sauvegardées")
-                            .color(egui::Color32::from_rgb(200, 120, 0)),
-                    );
-                } else if !self.message_reglages.is_empty() {
-                    ui.label(
-                        egui::RichText::new(&self.message_reglages).color(egui::Color32::GRAY),
-                    );
-                }
             });
-
-            let mut s = self.parametrages.lire(&self.portee);
-            let avant = s.clone();
-            ui.horizontal_wrapped(|ui| {
-                ui.add(egui::Slider::new(&mut s.score_min_alerte, 0..=100).text("Seuil d'alerte"));
-                ui.separator();
-                editeur_indicateurs(ui, &mut s, false);
-                ui.separator();
-                if ui
-                    .button("✔ Appliquer")
-                    .on_hover_text("Relance l'analyse avec ces réglages")
-                    .clicked()
-                {
-                    lancer_test = true;
-                }
-            });
-            if s != avant {
-                self.parametrages.ecrire(&self.portee, s);
-            }
-            for action in actions {
-                self.executer_action_reglages(action);
-            }
-        });
 
         // Fenêtre « Copier vers… » : choix des paires qui reçoivent les réglages de la portée éditée.
         if let Some(mut cibles) = self.copie_vers.take() {
@@ -1996,300 +2157,370 @@ impl eframe::App for ApplicationCryptobot {
         let mut alerte_cliquee: Option<SignalVisuel> = None;
         egui::Panel::bottom("journal_alertes")
             .resizable(true)
-            .default_size(140.0)
+            .default_size(150.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.fond)
+                    .inner_margin(egui::Margin::symmetric(16, 8))
+                    .stroke(egui::Stroke::new(1.0, p.bordure)),
+            )
             .show(ui, |ui| {
-                ui.heading("🚨 Dernières Alertes Détectées");
-                ui.separator();
-
+                ui.label(
+                    egui::RichText::new("Dernières alertes")
+                        .strong()
+                        .size(14.0)
+                        .color(p.texte),
+                )
+                .on_hover_text(
+                    "Alertes de niveau et de score. Cliquez une alerte pour afficher ses données \
+                     dans le détail de sa paire.",
+                );
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if self.journal_alertes.is_empty() {
-                            ui.label("Aucune alerte franchie pour le moment.");
-                        } else {
-                            for (index, alerte) in self.journal_alertes.iter().enumerate() {
-                                let selectionnee = self.selection.as_ref().is_some_and(|s| {
-                                    s.symbole == alerte.symbole && s.horodatage == alerte.horodatage
-                                });
-                                let ligne = ui.horizontal(|ui| {
-                                    if selectionnee {
-                                        ui.label("▶");
-                                    }
-                                    ui.label(format!("[{}]", alerte.horodatage));
-                                    ui.label(
-                                        egui::RichText::new(&alerte.symbole)
-                                            .strong()
-                                            .color(egui::Color32::GOLD),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(texte_niveau(alerte)).strong().color(
-                                            couleur_niveau(alerte.niveau, alerte.direction_alerte),
-                                        ),
-                                    )
-                                    .on_hover_text(AIDE_NIVEAUX);
-                                    let signaux: Vec<_> = alerte
-                                        .signaux_detection
-                                        .iter()
-                                        .map(|s| {
-                                            format!(
-                                                "{} {}",
-                                                fleche(s.direction),
-                                                s.signal.libelle()
-                                            )
-                                        })
-                                        .collect();
-                                    if !signaux.is_empty() {
+                            ui.label(
+                                egui::RichText::new("Aucune alerte pour le moment.")
+                                    .color(p.texte_faible),
+                            );
+                        }
+                        for (index, alerte) in self.journal_alertes.iter().enumerate() {
+                            let selectionnee = self.selection.as_ref().is_some_and(|s| {
+                                s.symbole == alerte.symbole && s.horodatage == alerte.horodatage
+                            });
+                            let ligne = egui::Frame::new()
+                                .fill(if selectionnee {
+                                    p.surface_forte
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .corner_radius(6.0)
+                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
                                         ui.label(
-                                            egui::RichText::new(signaux.join(", "))
-                                                .color(egui::Color32::GRAY),
+                                            egui::RichText::new(&alerte.horodatage)
+                                                .monospace()
+                                                .size(12.0)
+                                                .color(p.texte_faible),
                                         );
-                                    }
-                                    ui.label(format!("Prix: {}", formater_prix(alerte.prix)));
-                                    ui.label(egui::RichText::new(alerte.tendance.libelle()).color(
-                                        if alerte.tendance == Tendance::Haussiere {
-                                            egui::Color32::GREEN
-                                        } else {
-                                            egui::Color32::LIGHT_RED
-                                        },
-                                    ));
-                                    ui.label(format!("ADX: {:.1}", alerte.adx));
-                                    ui.label(format!("Vol Ratio: {:.2}x", alerte.ratio_volume));
-                                    ui.label(
-                                        egui::RichText::new(format!("SCORE: {}/100", alerte.score))
-                                            .strong()
-                                            .color(egui::Color32::GREEN),
-                                    );
+                                        ui.label(
+                                            egui::RichText::new(formater_paire(&alerte.symbole))
+                                                .strong()
+                                                .color(p.texte),
+                                        );
+                                        ui.label(egui::RichText::new(texte_niveau(alerte)).color(
+                                            p.niveau(alerte.niveau, alerte.direction_alerte),
+                                        ))
+                                        .on_hover_text(AIDE_NIVEAUX);
+                                        let signaux: Vec<_> = alerte
+                                            .signaux_detection
+                                            .iter()
+                                            .map(|s| {
+                                                format!(
+                                                    "{} {}",
+                                                    fleche(s.direction),
+                                                    s.signal.libelle()
+                                                )
+                                            })
+                                            .collect();
+                                        if !signaux.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(signaux.join(", "))
+                                                    .color(p.texte_doux),
+                                            );
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} · {} · ADX {:.1} · score {}/100",
+                                                formater_prix(alerte.prix),
+                                                alerte.tendance.libelle(),
+                                                alerte.adx,
+                                                alerte.score
+                                            ))
+                                            .color(p.texte_faible),
+                                        );
+                                    });
                                 });
-                                let reponse = ui
-                                    .interact(
-                                        ligne.response.rect,
-                                        ui.id().with(("alerte", index)),
-                                        egui::Sense::click(),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if reponse.clicked() {
-                                    alerte_cliquee = Some(alerte.clone());
-                                }
+                            let reponse = ui
+                                .interact(
+                                    ligne.response.rect,
+                                    ui.id().with(("alerte", index)),
+                                    egui::Sense::click(),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if reponse.clicked() {
+                                alerte_cliquee = Some(alerte.clone());
                             }
                         }
                     });
             });
         if let Some(alerte) = alerte_cliquee {
+            self.paire_choisie = Some(alerte.symbole.clone());
             self.selection = Some(alerte);
         }
 
-        // 4. PANNEAU CENTRAL : Grille des cartes par paire
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("📊 Paires Surveillées en Temps Réel");
-                if let Some(r) = self.ressources {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(texte_ressources(&r))
-                            .on_hover_text("Occupation du processus serveur (mise à jour toutes les 2 s)");
-                    });
-                }
+        // 4. PANNEAU DE DÉTAIL : tous les indicateurs et les réglages de la paire choisie.
+        // Toujours ouvert dans le Cockpit ; ouvert par un clic dans les Cartes et la Matrice.
+        let detail = self
+            .paire_choisie
+            .clone()
+            .filter(|s| self.paires.contains_key(s))
+            .or_else(|| {
+                (self.vue == Vue::Cockpit)
+                    .then(|| self.paires.keys().next().cloned())
+                    .flatten()
             });
-            if let Some(erreur) = &self.erreur_reseau {
-                ui.label(
-                    egui::RichText::new(format!("⚠ {erreur} — nouvelle tentative…"))
-                        .strong()
-                        .color(egui::Color32::LIGHT_RED),
-                );
-            } else if self.instance.is_none() {
-                ui.label(egui::RichText::new("Connexion au moteur…").color(egui::Color32::GRAY));
-            }
-            if !self.statut.is_empty() {
-                ui.label(
-                    egui::RichText::new(&self.statut).color(egui::Color32::from_rgb(90, 60, 0)),
-                );
-            }
-            if let Some(sens) = self.paires.values().find_map(|s| s.vigilance_generale) {
-                let (icone, couleur) = match sens {
-                    DirectionAlerte::Baisse => ("🟠", egui::Color32::from_rgb(255, 150, 40)),
-                    DirectionAlerte::Hausse => ("🔵", egui::Color32::from_rgb(80, 160, 255)),
-                };
-                egui::Frame::new()
-                    .fill(couleur.gamma_multiply(0.15))
-                    .stroke(egui::Stroke::new(1.0, couleur))
-                    .corner_radius(4.0)
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+        let mut retour_direct = false;
+        let mut appliquer = false;
+        let mut fermer_detail = false;
+        let mut modification: Option<(String, ConfigurationStrategie)> = None;
+        let mut actions: Vec<ActionReglages> = Vec::new();
+        if let Some(symbole) = detail {
+            let presse_papiers = self
+                .presse_papiers
+                .as_ref()
+                .map(|(source, _)| source.clone());
+            egui::Panel::right("detail_paire")
+                .resizable(true)
+                .default_size(340.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(if p.sombre { p.fond } else { p.surface })
+                        .inner_margin(egui::Margin::symmetric(18, 14))
+                        .stroke(egui::Stroke::new(1.0, p.bordure)),
+                )
+                .show(ui, |ui| {
+                    let alerte_affichee = self.selection.as_ref().filter(|s| s.symbole == symbole);
+                    let signal = alerte_affichee.unwrap_or(&self.paires[&symbole]);
+                    let mut strat = self.parametrages.resoudre(&symbole).clone();
+                    let strat_initiale = strat.clone();
+                    ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(format!(
-                                "{icone} Vigilance générale : le marché bascule à la {}",
-                                sens.libelle()
+                                "{} · {}",
+                                formater_paire(&symbole),
+                                signal.unite
                             ))
-                            .strong()
-                            .size(16.0)
-                            .color(couleur),
-                        )
-                        .on_hover_text(
-                            "Plusieurs paires d'exposition (en euros) sont en vigilance dans le même \
-                             sens, ou toutes les paires de rotation baissent face au BTC.\n\
-                             Le nombre de paires requis se règle dans config.toml \
-                             ([alertes] min_paires_diffusion).",
+                            .color(p.texte_doux),
                         );
+                        if self.vue != Vue::Cockpit {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("Fermer").clicked() {
+                                        fermer_detail = true;
+                                    }
+                                },
+                            );
+                        }
                     });
-            }
-            ui.separator();
-
-            let mut retour_direct = false;
-            let mut appliquer = false;
-            let mut modifications: Vec<(String, ConfigurationStrategie)> = Vec::new();
-            let mut actions: Vec<ActionReglages> = Vec::new();
-            let presse_papiers = self.presse_papiers.as_ref().map(|(source, _)| source.clone());
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for famille in [TypePaire::Exposition, TypePaire::Rotation, TypePaire::Refuge] {
-                let membres: Vec<_> = self
-                    .paires
-                    .iter()
-                    .filter(|(_, s)| s.type_paire == famille)
-                    .collect();
-                if membres.is_empty() {
-                    continue;
-                }
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(famille.libelle()).heading().strong())
-                    .on_hover_text(aide_famille(famille));
-                ui.horizontal_wrapped(|ui| {
-                    for (symbole, signal_courant) in membres {
-                        let alerte_affichee =
-                            self.selection.as_ref().filter(|s| s.symbole == *symbole);
-                        let signal = alerte_affichee.unwrap_or(signal_courant);
-                        let mut strat = self.parametrages.resoudre(symbole).clone();
-                        let strat_initiale = strat.clone();
-                        ui.group(|ui| {
-                            ui.set_width(280.0);
-                            ui.vertical(|ui| {
-                                // Titre & Prix actuel
-                                ui.horizontal(|ui| {
-                                    ui.heading(formater_paire(symbole));
-                                    ui.label(
-                                        egui::RichText::new(format!("({})", signal.unite))
-                                            .color(egui::Color32::GRAY),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let couleur_prix =
-                                                if signal.prix > signal.prix_precedent {
-                                                    egui::Color32::GREEN
-                                                } else if signal.prix < signal.prix_precedent {
-                                                    egui::Color32::LIGHT_RED
-                                                } else {
-                                                    egui::Color32::GRAY
-                                                };
-                                            ui.label(
-                                                egui::RichText::new(formater_prix(signal.prix))
-                                                    .strong()
-                                                    .size(16.0)
-                                                    .color(couleur_prix),
-                                            );
-                                        },
-                                    );
+                    let couleur_prix = if signal.prix > signal.prix_precedent {
+                        p.calme
+                    } else if signal.prix < signal.prix_precedent {
+                        p.baisse
+                    } else {
+                        p.texte
+                    };
+                    ui.label(
+                        egui::RichText::new(formater_prix(signal.prix))
+                            .monospace()
+                            .size(26.0)
+                            .color(couleur_prix),
+                    );
+                    if alerte_affichee.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("Alerte du {}", signal.horodatage))
+                                    .strong()
+                                    .color(p.vigilance),
+                            );
+                            if ui
+                                .small_button("↩ Direct")
+                                .on_hover_text("Revenir aux données en direct")
+                                .clicked()
+                            {
+                                retour_direct = true;
+                            }
+                        });
+                    }
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            afficher_indicateurs(ui, &p, signal, &strat);
+                            ui.add_space(8.0);
+                            let portee = Portee::Paire(symbole.clone());
+                            let propre = self.parametrages.a_un_reglage_propre(&portee);
+                            egui::CollapsingHeader::new(if propre {
+                                "⚙ Réglages de la paire ★"
+                            } else {
+                                "⚙ Réglages de la paire (défaut)"
+                            })
+                            .id_salt(("reglages_paire", &symbole))
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .small_button("📋 Copier")
+                                        .on_hover_text("Copie les réglages de cette paire")
+                                        .clicked()
+                                    {
+                                        actions.push(ActionReglages::Copier(portee.clone()));
+                                    }
+                                    let texte = match &presse_papiers {
+                                        Some(source) => format!("📥 Coller « {source} »"),
+                                        None => "📥 Coller".to_string(),
+                                    };
+                                    if ui
+                                        .add_enabled(
+                                            presse_papiers.is_some(),
+                                            egui::Button::new(texte).small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(ActionReglages::Coller(portee.clone()));
+                                    }
+                                    if ui
+                                        .add_enabled(propre, egui::Button::new("↺ Défaut").small())
+                                        .on_hover_text(
+                                            "Supprime le réglage propre : la paire suit le défaut",
+                                        )
+                                        .clicked()
+                                    {
+                                        actions
+                                            .push(ActionReglages::RevenirAuDefaut(portee.clone()));
+                                    }
                                 });
-
-                                ui.separator();
-
-                                if alerte_affichee.is_some() {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "📌 Alerte du {}",
-                                                signal.horodatage
-                                            ))
-                                            .strong()
-                                            .color(egui::Color32::from_rgb(150, 90, 0)),
-                                        );
-                                        if ui.small_button("↩ Direct").clicked() {
-                                            retour_direct = true;
-                                        }
-                                    });
+                                ui.add(
+                                    egui::Slider::new(&mut strat.score_min_alerte, 0..=100)
+                                        .text("Seuil"),
+                                )
+                                .on_hover_text(AIDE_SCORE);
+                                editeur_indicateurs(ui, &mut strat, true);
+                                if ui
+                                    .button("✔ Appliquer")
+                                    .on_hover_text("Relance l'analyse avec ces réglages")
+                                    .clicked()
+                                {
+                                    appliquer = true;
                                 }
-
-                                afficher_indicateurs(ui, signal, &strat);
-
-                                let portee = Portee::Paire(symbole.clone());
-                                let propre = self.parametrages.a_un_reglage_propre(&portee);
-                                egui::CollapsingHeader::new(if propre {
-                                    "⚙ Paramètres de la paire ★"
-                                } else {
-                                    "⚙ Paramètres de la paire (défaut)"
-                                })
-                                    .id_salt(("params", symbole))
-                                    .show(ui, |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            if ui
-                                                .small_button("📋 Copier")
-                                                .on_hover_text("Copie les réglages de cette paire")
-                                                .clicked()
-                                            {
-                                                actions.push(ActionReglages::Copier(portee.clone()));
-                                            }
-                                            let texte = match &presse_papiers {
-                                                Some(source) => format!("📥 Coller « {source} »"),
-                                                None => "📥 Coller".to_string(),
-                                            };
-                                            if ui
-                                                .add_enabled(
-                                                    presse_papiers.is_some(),
-                                                    egui::Button::new(texte).small(),
-                                                )
-                                                .clicked()
-                                            {
-                                                actions.push(ActionReglages::Coller(portee.clone()));
-                                            }
-                                            if ui
-                                                .add_enabled(
-                                                    propre,
-                                                    egui::Button::new("↺ Défaut").small(),
-                                                )
-                                                .on_hover_text("Supprime le réglage propre : la paire suit le défaut")
-                                                .clicked()
-                                            {
-                                                actions.push(ActionReglages::RevenirAuDefaut(
-                                                    portee.clone(),
-                                                ));
-                                            }
-                                        });
-                                        ui.vertical(|ui| {
-                                            ui.add(
-                                                egui::Slider::new(
-                                                    &mut strat.score_min_alerte,
-                                                    0..=100,
-                                                )
-                                                .text("Seuil"),
-                                            );
-                                            editeur_indicateurs(ui, &mut strat, true);
-                                        });
-                                        if ui.button("✔ Appliquer").clicked() {
-                                            appliquer = true;
-                                        }
-                                    });
                             });
                         });
-                        if strat != strat_initiale {
-                            modifications.push((symbole.clone(), strat));
-                        }
+                    if strat != strat_initiale {
+                        modification = Some((symbole.clone(), strat));
                     }
                 });
+        }
+        if let Some((symbole, strat)) = modification {
+            self.parametrages.ecrire(&Portee::Paire(symbole), strat);
+        }
+        for action in actions {
+            self.executer_action_reglages(action);
+        }
+        if appliquer {
+            self.reinitialiser();
+            self.statut = "Chargement en cours...".to_string();
+            self.lancer();
+        }
+        if retour_direct {
+            self.selection = None;
+        }
+        if fermer_detail {
+            self.paire_choisie = None;
+            self.selection = None;
+        }
+
+        // 5. PANNEAU CENTRAL : état de la connexion, vigilance générale et vue choisie.
+        let action = egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(p.fond)
+                    .inner_margin(egui::Margin::symmetric(16, 10)),
+            )
+            .show(ui, |ui| {
+                if let Some(erreur) = &self.erreur_reseau {
+                    ui.label(
+                        egui::RichText::new(format!("⚠ {erreur} — nouvelle tentative…"))
+                            .strong()
+                            .color(p.baisse),
+                    );
+                } else if self.instance.is_none() {
+                    ui.label(egui::RichText::new("Connexion au moteur…").color(p.texte_faible));
                 }
-            });
-            for (symbole, strat) in modifications {
-                self.parametrages.ecrire(&Portee::Paire(symbole), strat);
-            }
-            for action in actions {
-                self.executer_action_reglages(action);
-            }
-            if appliquer {
-                self.reinitialiser();
-                self.statut = "Chargement en cours...".to_string();
-                self.lancer();
-            }
-            if retour_direct {
+                if !self.statut.is_empty() {
+                    ui.label(egui::RichText::new(&self.statut).color(p.vigilance));
+                }
+                if let Some(sens) = self.paires.values().find_map(|s| s.vigilance_generale) {
+                    let couleur = match sens {
+                        DirectionAlerte::Baisse => p.generale,
+                        DirectionAlerte::Hausse => p.hausse,
+                    };
+                    egui::Frame::new()
+                        .fill(p.teinte(couleur))
+                        .stroke(egui::Stroke::new(1.0, couleur))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Vigilance générale : le marché bascule à la {}",
+                                    sens.libelle()
+                                ))
+                                .strong()
+                                .size(16.0)
+                                .color(couleur),
+                            )
+                            .on_hover_text(
+                                "Plusieurs paires d'exposition (en euros) sont en vigilance dans le \
+                                 même sens, ou toutes les paires de rotation baissent face au BTC.\n\
+                                 Le nombre de paires requis se règle dans config.toml \
+                                 ([alertes] min_paires_diffusion).",
+                            );
+                        });
+                }
+                let donnees = DonneesVue {
+                    palette: &p,
+                    paires: &self.paires,
+                    parametrages: &self.parametrages,
+                    choisie: self.paire_choisie.as_deref(),
+                    historique: &self.historique_prix,
+                };
+                match self.vue {
+                    Vue::Cockpit => vues::cockpit(ui, &donnees),
+                    Vue::Cartes => vues::cartes(ui, &donnees),
+                    Vue::Matrice => vues::matrice(ui, &donnees),
+                    Vue::Mini => None,
+                }
+            })
+            .inner;
+        if let Some(ActionVue::Choisir(symbole)) = action {
+            if self
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.symbole != symbole)
+            {
                 self.selection = None;
             }
-        });
+            self.paire_choisie = Some(symbole);
+        }
+        if let Some(vue) = nouvelle_vue {
+            self.changer_de_vue(&ctx, vue);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn formate_les_prix_selon_leur_ordre_de_grandeur() {
+        assert_eq!(super::formater_prix(41111.94), "41 111.94");
+        assert_eq!(super::formater_prix(51.46), "51.46");
+        assert_eq!(super::formater_prix(3.5), "3.5000");
+        assert_eq!(super::formater_prix(0.69), "0.69000");
+        assert_eq!(super::formater_prix(0.031199), "0.031199");
+        assert_eq!(super::formater_prix(0.0000168), "0.000016800");
+        assert_eq!(super::formater_prix(0.0), "0.00");
     }
 }
