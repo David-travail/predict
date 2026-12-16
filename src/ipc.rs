@@ -498,7 +498,7 @@ async fn traiter(requete: RequeteIhm, ip: IpAddr, partage: &Partage) -> ReponseM
                 .lock()
                 .expect("instantané verrouillé")
                 .etat(curseur);
-            ReponseMoteur::Etat(etat)
+            ReponseMoteur::Etat(Box::new(etat))
         }
         RequeteIhm::Demarrer {
             mode,

@@ -61,7 +61,8 @@ pub enum RequeteIhm {
 /// Moteur → IHM : une ligne JSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ReponseMoteur {
-    Etat(EtatMoteur),
+    /// En boîte : l'état est bien plus gros que les autres variantes.
+    Etat(Box<EtatMoteur>),
     /// Réponse générique ; `message` est rédigé pour l'utilisateur.
     Resultat {
         succes: bool,
@@ -295,7 +296,7 @@ mod tests {
             "\"FermetureIhm\""
         );
 
-        let etat = ReponseMoteur::Etat(EtatMoteur {
+        let etat = ReponseMoteur::Etat(Box::new(EtatMoteur {
             instance: 7,
             generation: 3,
             mode: ModeExecution::TempsReel,
@@ -327,7 +328,7 @@ mod tests {
                 ..ChoixNotifications::default()
             },
             telegram_configure: true,
-        });
+        }));
         let ReponseMoteur::Etat(relu) = aller_retour(&etat) else {
             panic!("variante perdue");
         };

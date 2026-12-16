@@ -17,7 +17,7 @@ const DELAI_REPONSE: Duration = Duration::from_secs(10);
 /// Retour du thread réseau vers le thread graphique.
 pub enum RetourReseau {
     /// Résultat d'une lecture périodique de l'état.
-    Etat(Result<EtatMoteur, String>),
+    Etat(Result<Box<EtatMoteur>, String>),
     /// Réponse à une requête envoyée par l'IHM.
     Reponse(Result<ReponseMoteur, String>),
 }

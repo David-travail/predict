@@ -1,5 +1,8 @@
 use crate::client::{ClientMoteur, RetourReseau};
-use crate::config::{ChoixNotifications, ConfigurationStrategie, Parametrages, Portee};
+use crate::config::{
+    ChoixNotifications, ConfigurationDetection, ConfigurationStrategie, ModeAdx,
+    NOMBRE_SIGNAUX_PRECOCES, Parametrages, Portee,
+};
 use crate::core::detection::{SignalDetection, SignalPrecoce};
 use crate::core::modeles::{DirectionAlerte, Tendance, TypePaire};
 use crate::core::niveaux::NiveauAlerte;
@@ -591,7 +594,7 @@ impl ApplicationCryptobot {
     fn recevoir(&mut self) {
         while let Ok(retour) = self.client.retours.try_recv() {
             match retour {
-                RetourReseau::Etat(Ok(etat)) => self.appliquer_etat(etat),
+                RetourReseau::Etat(Ok(etat)) => self.appliquer_etat(*etat),
                 RetourReseau::Etat(Err(erreur)) => {
                     self.connecte = false;
                     self.erreur_reseau = Some(erreur);
@@ -766,7 +769,10 @@ impl ApplicationCryptobot {
                 (&mut choix.demarrage, "🚀 Démarrage du moteur"),
                 (&mut choix.arret, "🛑 Arrêt du moteur"),
                 (&mut choix.presence_ihm, "🖥 Connexion / déconnexion des IHM"),
-                (&mut choix.retournements, "🔄 Retournements de tendance"),
+                (&mut choix.retournements, "🔴 Retournement à la baisse confirmé"),
+                (&mut choix.vigilance, "⚠ Vigilance à la baisse (une paire)"),
+                (&mut choix.vigilance_generale, "🟠 Vigilance générale (marché)"),
+                (&mut choix.reprise, "🔵 Reprise à la hausse"),
             ] {
                 modifie |= ui.checkbox(coche, libelle).changed();
             }
@@ -1006,6 +1012,425 @@ fn libelle_portee(portee: &Portee) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Descriptions affichées au survol des indicateurs et des réglages.
+// ---------------------------------------------------------------------------
+
+const AIDE_EMA: &str = "EMA (moyenne mobile exponentielle) des clôtures.\n\
+    Tendance de fond : hausse si la clôture est au-dessus de l'EMA, baisse si elle est en dessous.\n\
+    Indicateur de confirmation, lent par nature : il valide un retournement déjà engagé.";
+const AIDE_SUPERTREND: &str = "Supertrend : ligne de suivi placée à ATR × multiplicateur sous le prix \
+    (hausse) ou au-dessus (baisse), qui ne bascule que si la clôture la franchit.\n\
+    Activé, il doit confirmer le sens de l'EMA ; sinon la tendance est neutre.";
+const AIDE_ADX: &str = "ADX (Average Directional Index) : force de la tendance, de 0 à 100, sans son sens.\n\
+    Au-dessus du seuil, le marché suit une direction ; en dessous, il oscille sans direction \
+    et les signaux sont peu fiables.";
+const AIDE_MODE_ADX: &str = "Critère ADX exigé pour confirmer un retournement :\n\
+    • seuil : ADX ≥ seuil ;\n\
+    • DI+/DI− : ADX ≥ seuil et la ligne directionnelle du sens de la tendance domine \
+    (DI− > DI+ pour une baisse) ;\n\
+    • pente : ADX en hausse sur les 3 dernières bougies, même sous le seuil \
+    (détecte plus tôt une tendance naissante).";
+const AIDE_VOLUME: &str = "Volume de la bougie comparé à sa moyenne mobile (SMA).\n\
+    Une cassure de volume (ratio ≥ multiplicateur) montre que le mouvement est soutenu \
+    par une vraie participation du marché.\n\
+    Sans objet pour une paire calculée (pas de volume propre).";
+const AIDE_SIGNAUX_PRECOCES: &str = "Signaux de détection précoce : ils réagissent avant la confirmation \
+    (EMA, Supertrend, ADX, volume) et donnent les niveaux 👀 Observation puis ⚠ Vigilance.\n\
+    Désactivés, seuls les retournements confirmés sont signalés.";
+const AIDE_RSI: &str = "RSI (Relative Strength Index), de 0 à 100 : vitesse des variations récentes.\n\
+    Au-dessus de 70 le marché est suracheté, en dessous de 30 il est survendu.\n\
+    Sert à repérer les divergences avec le prix.";
+const AIDE_PIVOT: &str = "Pivots : plus hauts et plus bas locaux. Une bougie est un pivot si elle dépasse \
+    ce nombre de bougies de chaque côté.\n\
+    Un pivot n'est connu qu'après ce nombre de bougies : plus la fenêtre est petite, \
+    plus la détection est rapide mais bruitée.";
+const AIDE_ECART: &str = "Écart extrême (chandelier) : la clôture s'éloigne de plus de k × ATR du plus haut \
+    (baisse) ou du plus bas (hausse) des N dernières bougies.\n\
+    N sert aussi de période à l'ATR (amplitude moyenne d'une bougie).";
+const AIDE_VALIDITE: &str = "Nombre de bougies pendant lesquelles une divergence RSI ou un croisement DI \
+    reste compté comme signal actif.\n\
+    Sert aussi de récence pour la vigilance générale.";
+const AIDE_MIN_SIGNAUX: &str = "Nombre de signaux précoces concordants (même sens) nécessaires pour passer \
+    de 👀 Observation à ⚠ Vigilance.";
+const AIDE_NIVEAUX: &str = "Niveaux d'alerte, du plus calme au plus fort :\n\
+    🟢 Calme : aucun signal contraire à la tendance confirmée.\n\
+    👀 Observation : au moins un signal précoce contraire.\n\
+    ⚠ Vigilance : assez de signaux précoces concordants (🔵 pour une reprise à la hausse).\n\
+    🟠 Vigilance générale : plusieurs paires d'exposition basculent ensemble.\n\
+    🔴 Retournement confirmé : EMA, Supertrend, ADX et volume réunis (🔵 pour une reprise).";
+const AIDE_TENDANCE_CONFIRMEE: &str = "Dernier sens dans lequel tous les critères de confirmation \
+    (EMA, Supertrend, ADX, volume) ont été réunis.\n\
+    Les signaux précoces sont lus par rapport à lui : en tendance haussière confirmée, \
+    seuls les signaux de baisse comptent, et inversement.";
+const AIDE_SCORE: &str = "Somme des critères de confirmation : EMA/Supertrend 40 + ADX 30 + volume 30.\n\
+    Score à 0 si la tendance de fond est neutre. Une paire calculée n'a pas de volume : \
+    son score plafonne à 70 (sa confirmation se passe du volume).\n\
+    Alerte de score si le seuil réglé est atteint.";
+
+/// Description d'une famille de paires.
+///
+/// Entrée : famille.
+/// Sortie : texte affiché au survol du titre de la famille.
+fn aide_famille(famille: TypePaire) -> &'static str {
+    match famille {
+        TypePaire::Exposition => {
+            "Prix en euros : le marché monte-t-il ou baisse-t-il en valeur absolue ?\n\
+             Si plusieurs de ces paires passent en vigilance dans le même sens, \
+             une 🟠 vigilance générale est diffusée."
+        }
+        TypePaire::Rotation => {
+            "Altcoin / BTC, calculé à partir des prix en euros : l'altcoin fait-il mieux ou moins \
+             bien que le BTC ?\n\
+             Une baisse signifie que l'altcoin faiblit face au BTC (piste : revenir au BTC). \
+             Toutes ces paires en baisse déclenchent aussi la vigilance générale."
+        }
+        TypePaire::Refuge => {
+            "Or tokenisé (PAXG) : l'or fait-il mieux que le BTC ?\n\
+             PAXG/EUR n'est cotée que sur Kraken en temps réel ; en test, elle est reconstruite \
+             par PAXG/BTC × BTC/EUR de Binance."
+        }
+    }
+}
+
+/// Description d'un signal précoce avec les réglages de la paire.
+///
+/// Entrées : signal et réglages de détection.
+/// Sortie : texte affiché au survol.
+fn aide_signal(signal: SignalPrecoce, d: &ConfigurationDetection) -> String {
+    match signal {
+        SignalPrecoce::Structure => format!(
+            "Cassure de structure : la clôture passe sous le dernier plus bas local (baisse) \
+             ou au-dessus du dernier plus haut local (hausse).\n\
+             Pivots de {} bougies de chaque côté. Premier signe qu'une suite de sommets \
+             et de creux s'interrompt.",
+            d.fenetre_pivot
+        ),
+        SignalPrecoce::EcartExtreme => format!(
+            "Écart extrême : la clôture est à plus de {} × ATR du plus haut (baisse) ou du plus bas \
+             (hausse) des {} dernières bougies.\n\
+             Repère un recul anormalement fort par rapport à la volatilité habituelle.",
+            d.multiplicateur_ecart, d.periode_ecart
+        ),
+        SignalPrecoce::Divergence => format!(
+            "Divergence RSI : le prix fait un plus haut plus haut mais le RSI {} un plus haut plus bas \
+             (baisse), ou l'inverse sur les creux (hausse).\n\
+             L'élan s'essouffle avant le prix. Valable {} bougies.",
+            d.periode_rsi, d.validite
+        ),
+        SignalPrecoce::CroisementDi => format!(
+            "Croisement DI : la ligne directionnelle négative (DI−) passe au-dessus de la positive \
+             (DI+) pour une baisse, ou l'inverse pour une hausse.\n\
+             Change de sens bien avant l'EMA. Valable {} bougies.",
+            d.validite
+        ),
+    }
+}
+
+/// Couleur d'un sens d'alerte.
+fn couleur_direction(direction: Option<DirectionAlerte>) -> egui::Color32 {
+    match direction {
+        Some(DirectionAlerte::Hausse) => egui::Color32::from_rgb(80, 160, 255),
+        Some(DirectionAlerte::Baisse) => egui::Color32::LIGHT_RED,
+        None => egui::Color32::GRAY,
+    }
+}
+
+/// Flèche d'un sens d'alerte.
+fn fleche(direction: DirectionAlerte) -> &'static str {
+    match direction {
+        DirectionAlerte::Hausse => "📈",
+        DirectionAlerte::Baisse => "📉",
+    }
+}
+
+/// Couleur d'un niveau d'alerte.
+fn couleur_niveau(niveau: NiveauAlerte, direction: Option<DirectionAlerte>) -> egui::Color32 {
+    match niveau {
+        NiveauAlerte::Calme => egui::Color32::GREEN,
+        NiveauAlerte::Observation => egui::Color32::GRAY,
+        NiveauAlerte::VigilanceGenerale => egui::Color32::from_rgb(255, 150, 40),
+        NiveauAlerte::Vigilance | NiveauAlerte::Confirme => couleur_direction(direction),
+    }
+}
+
+/// Texte d'un niveau d'alerte (icône et libellé).
+fn texte_niveau(signal: &SignalVisuel) -> String {
+    // Le sélecteur de variante (U+FE0F, après ⚠) n'existe pas dans les polices d'egui.
+    let icone = signal
+        .niveau
+        .icone(signal.direction_alerte)
+        .replace('\u{FE0F}', "");
+    format!("{icone} {}", signal.niveau.libelle(signal.direction_alerte))
+}
+
+/// Ligne « libellé : valeur  état » dont tout le contenu affiche la description au survol.
+///
+/// Entrées : interface, libellé avec sa valeur, état éventuel (texte, couleur) et description.
+/// Sortie : aucune.
+fn ligne_indicateur(
+    ui: &mut egui::Ui,
+    texte: String,
+    etat: Option<(&str, egui::Color32)>,
+    aide: &str,
+) {
+    ui.horizontal(|ui| {
+        ui.label(texte).on_hover_text(aide);
+        if let Some((etat, couleur)) = etat {
+            ui.label(egui::RichText::new(etat).color(couleur))
+                .on_hover_text(aide);
+        }
+    });
+}
+
+/// Affiche tous les indicateurs d'une paire : niveau, confirmation, détection précoce, score.
+///
+/// Entrées : interface, dernier signal de la paire et réglages résolus de la paire.
+/// Sortie : aucune.
+fn afficher_indicateurs(ui: &mut egui::Ui, signal: &SignalVisuel, strat: &ConfigurationStrategie) {
+    let ok = egui::Color32::GREEN;
+    let eteint = egui::Color32::DARK_GRAY;
+
+    // Niveau d'alerte
+    ui.label(
+        egui::RichText::new(texte_niveau(signal))
+            .strong()
+            .size(15.0)
+            .color(couleur_niveau(signal.niveau, signal.direction_alerte)),
+    )
+    .on_hover_text(AIDE_NIVEAUX);
+
+    // Sources
+    let sources = if signal.synthetique {
+        "🧮 Paire calculée (quotient de deux paires en euros)".to_string()
+    } else if signal.sources.len() == 1 {
+        format!("📡 Source unique : {}", signal.sources[0])
+    } else if signal.sources.is_empty() {
+        "📡 Sources : —".to_string()
+    } else {
+        format!("📡 Sources : {}", signal.sources.join(", "))
+    };
+    ui.label(
+        egui::RichText::new(sources)
+            .small()
+            .color(egui::Color32::GRAY),
+    )
+    .on_hover_text(
+        "Plateformes dont les bougies sont agrégées pour cette paire.\n\
+             Une paire calculée est obtenue bougie par bougie à partir de deux paires réelles \
+             (approximation : pas de volume, mèches estimées).",
+    );
+
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Confirmation").strong())
+        .on_hover_text(
+            "Indicateurs lents qui valident un retournement déjà engagé (niveau 🔴 / 🔵).",
+        );
+
+    // Tendance confirmée
+    let confirmee = match signal.tendance_confirmee {
+        Some(d) => format!("{} {}", fleche(d), d.libelle()),
+        None => "—".to_string(),
+    };
+    ui.label(
+        egui::RichText::new(format!("Tendance confirmée : {confirmee}"))
+            .color(couleur_direction(signal.tendance_confirmee)),
+    )
+    .on_hover_text(AIDE_TENDANCE_CONFIRMEE);
+
+    // Tendance EMA / Supertrend
+    let couleur_tendance = match signal.tendance {
+        Tendance::Haussiere => egui::Color32::GREEN,
+        Tendance::Baissiere => egui::Color32::LIGHT_RED,
+        Tendance::Neutre => egui::Color32::GRAY,
+    };
+    let f = &strat.filtre_macro;
+    let aide_tendance = format!(
+        "{AIDE_EMA}\n\nRéglage : EMA {}{}.",
+        f.periode_ema,
+        if f.utiliser_supertrend {
+            format!(
+                ", confirmée par le Supertrend (ATR {} × {})\n\n{AIDE_SUPERTREND}",
+                f.periode_supertrend, f.multiplicateur_supertrend
+            )
+        } else {
+            " (Supertrend désactivé)".to_string()
+        }
+    );
+    ui.label(
+        egui::RichText::new(format!(
+            "Tendance EMA{} : {}",
+            if f.utiliser_supertrend {
+                " + Supertrend"
+            } else {
+                ""
+            },
+            signal.tendance.libelle()
+        ))
+        .color(couleur_tendance),
+    )
+    .on_hover_text(aide_tendance);
+
+    // ADX, DI+/DI− et pente
+    let mode = strat.detection.adx_mode;
+    let aide_adx = format!(
+        "{AIDE_ADX}\n\nDI+ / DI− : lignes directionnelles positive et négative ; \
+         la plus haute indique le sens dominant.\n↗ / ↘ : pente de l'ADX sur 3 bougies.\n\n\
+         {AIDE_MODE_ADX}\n\nRéglage : période {}, seuil {:.0}, critère « {} ».",
+        strat.adx.periode,
+        strat.adx.seuil_minimal,
+        mode.libelle()
+    );
+    let pente = if signal.adx_en_hausse { "↗" } else { "↘" };
+    let di = match (signal.di_plus, signal.di_moins) {
+        (Some(p), Some(m)) => format!("  DI+ {p:.0} / DI− {m:.0}"),
+        _ => String::new(),
+    };
+    ligne_indicateur(
+        ui,
+        format!("ADX : {:.1} {pente}{di}", signal.adx),
+        Some(if signal.adx_valide {
+            ("✔ OK", ok)
+        } else {
+            ("✖ FAIBLE", eteint)
+        }),
+        &aide_adx,
+    );
+
+    // Volume
+    let aide_volume = format!(
+        "{AIDE_VOLUME}\n\nRéglage : SMA {} bougies, cassure à {:.2}×.",
+        strat.volume.periode_moyenne_mobile, strat.volume.multiplicateur
+    );
+    if signal.synthetique {
+        ligne_indicateur(
+            ui,
+            "Volume : n/a".to_string(),
+            Some(("paire calculée", eteint)),
+            &aide_volume,
+        );
+    } else {
+        ligne_indicateur(
+            ui,
+            format!("Volume : {:.2}×", signal.ratio_volume),
+            Some(if signal.volume_valide {
+                ("✔ CASSURE", ok)
+            } else {
+                ("✖ NORMAL", eteint)
+            }),
+            &aide_volume,
+        );
+    }
+
+    // Détection précoce
+    ui.add_space(4.0);
+    let det = &strat.detection;
+    ui.label(egui::RichText::new("Détection précoce").strong())
+        .on_hover_text(format!(
+            "{AIDE_SIGNAUX_PRECOCES}\n\n{AIDE_MIN_SIGNAUX}\nRéglage : {} signal(s).",
+            det.min_signaux_precoces
+        ));
+    let rsi = match signal.rsi {
+        Some(r) => format!("RSI : {r:.1}"),
+        None => "RSI : —".to_string(),
+    };
+    let zone_rsi = match signal.rsi {
+        Some(r) if r >= 70.0 => Some(("suracheté", egui::Color32::LIGHT_RED)),
+        Some(r) if r <= 30.0 => Some(("survendu", egui::Color32::from_rgb(80, 160, 255))),
+        _ => None,
+    };
+    ligne_indicateur(
+        ui,
+        rsi,
+        zone_rsi,
+        &format!("{AIDE_RSI}\n\nRéglage : période {}.", det.periode_rsi),
+    );
+    if !det.actifs {
+        ui.label(egui::RichText::new("Signaux précoces désactivés").color(eteint))
+            .on_hover_text(AIDE_SIGNAUX_PRECOCES);
+    } else {
+        for type_signal in SignalPrecoce::TOUS {
+            let actif = signal
+                .signaux_detection
+                .iter()
+                .find(|s| s.signal == type_signal);
+            let (etat, couleur) = match actif {
+                Some(s) => (
+                    format!("{} {}", fleche(s.direction), s.direction.libelle()),
+                    couleur_direction(Some(s.direction)),
+                ),
+                None => ("—".to_string(), eteint),
+            };
+            ligne_indicateur(
+                ui,
+                format!("{} :", type_signal.libelle()),
+                Some((&etat, couleur)),
+                &aide_signal(type_signal, det),
+            );
+        }
+    }
+
+    // Score de confirmation
+    ui.add_space(6.0);
+    ui.label(format!("Score : {}/100", signal.score))
+        .on_hover_text(AIDE_SCORE);
+    let couleur_barre = if signal.score >= strat.score_min_alerte.min(100) as u8 {
+        egui::Color32::GREEN
+    } else if signal.score >= 50 {
+        egui::Color32::YELLOW
+    } else {
+        egui::Color32::GRAY
+    };
+    ui.add(
+        egui::ProgressBar::new(signal.score as f32 / 100.0)
+            .fill(couleur_barre)
+            .animate(signal.est_alerte),
+    )
+    .on_hover_text(AIDE_SCORE);
+}
+
+/// Disposition des champs de réglage.
+#[derive(Clone, Copy, PartialEq)]
+enum Disposition {
+    /// Libellé puis contrôle, l'un sous l'autre (carte d'une paire).
+    Verticale,
+    /// Une ligne par champ (barre étroite).
+    Lignes,
+    /// Champs à la suite (barre large, déjà dans un `horizontal_wrapped`).
+    EnLigne,
+}
+
+/// Affiche un champ de réglage avec sa bulle d'aide.
+///
+/// Entrées : interface, disposition, libellé, description affichée au survol et contrôle.
+/// Sortie : aucune ; le contrôle modifie directement sa valeur.
+fn champ(
+    ui: &mut egui::Ui,
+    disposition: Disposition,
+    libelle: &str,
+    aide: &str,
+    controle: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) {
+    let corps = |ui: &mut egui::Ui| {
+        ui.label(libelle).on_hover_text(aide);
+        controle(ui).on_hover_text(aide);
+    };
+    if disposition == Disposition::Lignes {
+        ui.horizontal(corps);
+    } else {
+        corps(ui);
+    }
+}
+
+/// Séparateur entre groupes de champs, seulement en disposition en ligne.
+fn separer(ui: &mut egui::Ui, disposition: Disposition) {
+    if disposition == Disposition::EnLigne {
+        ui.separator();
+    } else {
+        ui.add_space(4.0);
+    }
+}
+
 /// Champs d'édition des indicateurs d'un paramétrage (utilisés par la barre et par chaque carte).
 ///
 /// Entrées : interface egui, stratégie modifiable et choix de disposition.
@@ -1015,52 +1440,20 @@ fn editeur_indicateurs(
     s: &mut ConfigurationStrategie,
     disposition_verticale: bool,
 ) {
-    if disposition_verticale {
-        ui.label("Période");
-        egui::ComboBox::from_id_salt(ui.id().with("unite_temps"))
-            .selected_text(s.unite_temps.as_str())
-            .width(60.0)
-            .show_ui(ui, |ui| {
-                for u in UNITES_TEMPS {
-                    ui.selectable_value(&mut s.unite_temps, u.to_string(), *u);
-                }
-            });
-        ui.label("EMA période");
-        ui.add(egui::DragValue::new(&mut s.filtre_macro.periode_ema).range(2..=1000));
-        ui.checkbox(&mut s.filtre_macro.utiliser_supertrend, "Supertrend");
-        if s.filtre_macro.utiliser_supertrend {
-            ui.label("ATR période");
-            ui.add(egui::DragValue::new(&mut s.filtre_macro.periode_supertrend).range(1..=100));
-            ui.label("Supertrend multiplicateur");
-            ui.add(
-                egui::DragValue::new(&mut s.filtre_macro.multiplicateur_supertrend)
-                    .range(0.1..=10.0)
-                    .speed(0.05),
-            );
-        }
-        ui.label("ADX période");
-        ui.add(egui::DragValue::new(&mut s.adx.periode).range(2..=100));
-        ui.label("ADX seuil");
-        ui.add(
-            egui::DragValue::new(&mut s.adx.seuil_minimal)
-                .range(1.0..=100.0)
-                .speed(0.5),
-        );
-        ui.label("Volume SMA (bougies)");
-        ui.add(egui::DragValue::new(&mut s.volume.periode_moyenne_mobile).range(2..=500));
-        ui.label("Multiplicateur volume");
-        ui.add(
-            egui::DragValue::new(&mut s.volume.multiplicateur)
-                .range(0.1..=10.0)
-                .speed(0.05)
-                .suffix("×"),
-        );
-        return;
-    }
+    let d = if disposition_verticale {
+        Disposition::Verticale
+    } else if ui.available_width() < 500.0 {
+        Disposition::Lignes
+    } else {
+        Disposition::EnLigne
+    };
 
-    if ui.available_width() < 500.0 {
-        ui.horizontal(|ui| {
-            ui.label("Période");
+    champ(
+        ui,
+        d,
+        "Période",
+        "Durée d'une bougie analysée (1d = une bougie par jour).",
+        |ui| {
             egui::ComboBox::from_id_salt(ui.id().with("unite_temps"))
                 .selected_text(s.unite_temps.as_str())
                 .width(60.0)
@@ -1068,95 +1461,98 @@ fn editeur_indicateurs(
                     for u in UNITES_TEMPS {
                         ui.selectable_value(&mut s.unite_temps, u.to_string(), *u);
                     }
-                });
-        });
-        ui.horizontal(|ui| {
-            ui.label("EMA période");
-            ui.add(egui::DragValue::new(&mut s.filtre_macro.periode_ema).range(2..=1000));
-        });
-        ui.checkbox(&mut s.filtre_macro.utiliser_supertrend, "Supertrend");
-        if s.filtre_macro.utiliser_supertrend {
-            ui.horizontal(|ui| {
-                ui.label("ATR période");
-                ui.add(egui::DragValue::new(&mut s.filtre_macro.periode_supertrend).range(1..=100));
-                ui.label("×");
-                ui.add(
-                    egui::DragValue::new(&mut s.filtre_macro.multiplicateur_supertrend)
-                        .range(0.1..=10.0)
-                        .speed(0.05),
-                );
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.label("ADX période");
-            ui.add(egui::DragValue::new(&mut s.adx.periode).range(2..=100));
-        });
-        ui.horizontal(|ui| {
-            ui.label("ADX seuil");
-            ui.add(
-                egui::DragValue::new(&mut s.adx.seuil_minimal)
-                    .range(1.0..=100.0)
-                    .speed(0.5),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.label("Volume SMA (bougies)");
-            ui.add(egui::DragValue::new(&mut s.volume.periode_moyenne_mobile).range(2..=500));
-        });
-        ui.horizontal(|ui| {
-            ui.label("Multiplicateur volume");
-            ui.add(
-                egui::DragValue::new(&mut s.volume.multiplicateur)
-                    .range(0.1..=10.0)
-                    .speed(0.05)
-                    .suffix("×"),
-            );
-        });
-        return;
-    }
+                })
+                .response
+        },
+    );
+    separer(ui, d);
 
-    ui.label("Période");
-    egui::ComboBox::from_id_salt(ui.id().with("unite_temps"))
-        .selected_text(s.unite_temps.as_str())
-        .width(60.0)
-        .show_ui(ui, |ui| {
-            for u in UNITES_TEMPS {
-                ui.selectable_value(&mut s.unite_temps, u.to_string(), *u);
-            }
-        });
-    ui.separator();
-    ui.label("EMA période");
-    ui.add(egui::DragValue::new(&mut s.filtre_macro.periode_ema).range(2..=1000));
-    ui.checkbox(&mut s.filtre_macro.utiliser_supertrend, "Supertrend");
-    ui.add_enabled_ui(s.filtre_macro.utiliser_supertrend, |ui| {
-        ui.label("ATR période");
-        ui.add(egui::DragValue::new(&mut s.filtre_macro.periode_supertrend).range(1..=100));
-        ui.label("×");
-        ui.add(
-            egui::DragValue::new(&mut s.filtre_macro.multiplicateur_supertrend)
-                .range(0.1..=10.0)
-                .speed(0.05),
-        );
+    // Confirmation
+    champ(ui, d, "EMA période", AIDE_EMA, |ui| {
+        ui.add(egui::DragValue::new(&mut s.filtre_macro.periode_ema).range(2..=1000))
     });
-    ui.separator();
-    ui.label("ADX période");
-    ui.add(egui::DragValue::new(&mut s.adx.periode).range(2..=100));
-    ui.label("seuil");
-    ui.add(
-        egui::DragValue::new(&mut s.adx.seuil_minimal)
-            .range(1.0..=100.0)
-            .speed(0.5),
-    );
-    ui.separator();
-    ui.label("Volume SMA");
-    ui.add(egui::DragValue::new(&mut s.volume.periode_moyenne_mobile).range(2..=500));
-    ui.label("Multiplicateur");
-    ui.add(
-        egui::DragValue::new(&mut s.volume.multiplicateur)
-            .range(0.1..=10.0)
-            .speed(0.05)
-            .suffix("×"),
-    );
+    ui.checkbox(&mut s.filtre_macro.utiliser_supertrend, "Supertrend")
+        .on_hover_text(AIDE_SUPERTREND);
+    ui.add_enabled_ui(s.filtre_macro.utiliser_supertrend, |ui| {
+        let f = &mut s.filtre_macro;
+        champ(ui, d, "ATR période", AIDE_SUPERTREND, |ui| {
+            ui.add(egui::DragValue::new(&mut f.periode_supertrend).range(1..=100))
+        });
+        champ(ui, d, "Supertrend ×", AIDE_SUPERTREND, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut f.multiplicateur_supertrend)
+                    .range(0.1..=10.0)
+                    .speed(0.05),
+            )
+        });
+    });
+    separer(ui, d);
+    champ(ui, d, "ADX période", AIDE_ADX, |ui| {
+        ui.add(egui::DragValue::new(&mut s.adx.periode).range(2..=100))
+    });
+    champ(ui, d, "ADX seuil", AIDE_ADX, |ui| {
+        ui.add(
+            egui::DragValue::new(&mut s.adx.seuil_minimal)
+                .range(1.0..=100.0)
+                .speed(0.5),
+        )
+    });
+    champ(ui, d, "Critère ADX", AIDE_MODE_ADX, |ui| {
+        egui::ComboBox::from_id_salt(ui.id().with("adx_mode"))
+            .selected_text(s.detection.adx_mode.libelle())
+            .width(80.0)
+            .show_ui(ui, |ui| {
+                for mode in ModeAdx::TOUS {
+                    ui.selectable_value(&mut s.detection.adx_mode, mode, mode.libelle());
+                }
+            })
+            .response
+    });
+    separer(ui, d);
+    champ(ui, d, "Volume SMA (bougies)", AIDE_VOLUME, |ui| {
+        ui.add(egui::DragValue::new(&mut s.volume.periode_moyenne_mobile).range(2..=500))
+    });
+    champ(ui, d, "Multiplicateur volume", AIDE_VOLUME, |ui| {
+        ui.add(
+            egui::DragValue::new(&mut s.volume.multiplicateur)
+                .range(0.1..=10.0)
+                .speed(0.05)
+                .suffix("×"),
+        )
+    });
+    separer(ui, d);
+
+    // Détection précoce
+    let det = &mut s.detection;
+    ui.checkbox(&mut det.actifs, "Signaux précoces")
+        .on_hover_text(AIDE_SIGNAUX_PRECOCES);
+    ui.add_enabled_ui(det.actifs, |ui| {
+        champ(ui, d, "RSI période", AIDE_RSI, |ui| {
+            ui.add(egui::DragValue::new(&mut det.periode_rsi).range(2..=100))
+        });
+        champ(ui, d, "Pivot (bougies)", AIDE_PIVOT, |ui| {
+            ui.add(egui::DragValue::new(&mut det.fenetre_pivot).range(1..=50))
+        });
+        champ(ui, d, "Écart période", AIDE_ECART, |ui| {
+            ui.add(egui::DragValue::new(&mut det.periode_ecart).range(2..=200))
+        });
+        champ(ui, d, "Écart × ATR", AIDE_ECART, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut det.multiplicateur_ecart)
+                    .range(0.1..=20.0)
+                    .speed(0.05),
+            )
+        });
+        champ(ui, d, "Validité (bougies)", AIDE_VALIDITE, |ui| {
+            ui.add(egui::DragValue::new(&mut det.validite).range(1..=200))
+        });
+        champ(ui, d, "Signaux pour vigilance", AIDE_MIN_SIGNAUX, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut det.min_signaux_precoces)
+                    .range(1..=NOMBRE_SIGNAUX_PRECOCES),
+            )
+        });
+    });
 }
 
 /// Formate l'occupation du serveur pour l'en-tête (ex. « 🖥 Serveur : CPU 1.2 % · RAM 48 Mo (0.3 %) »).
@@ -1625,6 +2021,29 @@ impl eframe::App for ApplicationCryptobot {
                                             .strong()
                                             .color(egui::Color32::GOLD),
                                     );
+                                    ui.label(
+                                        egui::RichText::new(texte_niveau(alerte)).strong().color(
+                                            couleur_niveau(alerte.niveau, alerte.direction_alerte),
+                                        ),
+                                    )
+                                    .on_hover_text(AIDE_NIVEAUX);
+                                    let signaux: Vec<_> = alerte
+                                        .signaux_detection
+                                        .iter()
+                                        .map(|s| {
+                                            format!(
+                                                "{} {}",
+                                                fleche(s.direction),
+                                                s.signal.libelle()
+                                            )
+                                        })
+                                        .collect();
+                                    if !signaux.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(signaux.join(", "))
+                                                .color(egui::Color32::GRAY),
+                                        );
+                                    }
                                     ui.label(format!("Prix: {}", formater_prix(alerte.prix)));
                                     ui.label(egui::RichText::new(alerte.tendance.libelle()).color(
                                         if alerte.tendance == Tendance::Haussiere {
@@ -1684,6 +2103,35 @@ impl eframe::App for ApplicationCryptobot {
                     egui::RichText::new(&self.statut).color(egui::Color32::from_rgb(90, 60, 0)),
                 );
             }
+            if let Some(sens) = self.paires.values().find_map(|s| s.vigilance_generale) {
+                let (icone, couleur) = match sens {
+                    DirectionAlerte::Baisse => ("🟠", egui::Color32::from_rgb(255, 150, 40)),
+                    DirectionAlerte::Hausse => ("🔵", egui::Color32::from_rgb(80, 160, 255)),
+                };
+                egui::Frame::new()
+                    .fill(couleur.gamma_multiply(0.15))
+                    .stroke(egui::Stroke::new(1.0, couleur))
+                    .corner_radius(4.0)
+                    .inner_margin(6.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{icone} Vigilance générale : le marché bascule à la {}",
+                                sens.libelle()
+                            ))
+                            .strong()
+                            .size(16.0)
+                            .color(couleur),
+                        )
+                        .on_hover_text(
+                            "Plusieurs paires d'exposition (en euros) sont en vigilance dans le même \
+                             sens, ou toutes les paires de rotation baissent face au BTC.\n\
+                             Le nombre de paires requis se règle dans config.toml \
+                             ([alertes] min_paires_diffusion).",
+                        );
+                    });
+            }
             ui.separator();
 
             let mut retour_direct = false;
@@ -1692,8 +2140,20 @@ impl eframe::App for ApplicationCryptobot {
             let mut actions: Vec<ActionReglages> = Vec::new();
             let presse_papiers = self.presse_papiers.as_ref().map(|(source, _)| source.clone());
             egui::ScrollArea::vertical().show(ui, |ui| {
+                for famille in [TypePaire::Exposition, TypePaire::Rotation, TypePaire::Refuge] {
+                let membres: Vec<_> = self
+                    .paires
+                    .iter()
+                    .filter(|(_, s)| s.type_paire == famille)
+                    .collect();
+                if membres.is_empty() {
+                    continue;
+                }
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(famille.libelle()).heading().strong())
+                    .on_hover_text(aide_famille(famille));
                 ui.horizontal_wrapped(|ui| {
-                    for (symbole, signal_courant) in &self.paires {
+                    for (symbole, signal_courant) in membres {
                         let alerte_affichee =
                             self.selection.as_ref().filter(|s| s.symbole == *symbole);
                         let signal = alerte_affichee.unwrap_or(signal_courant);
@@ -1748,114 +2208,7 @@ impl eframe::App for ApplicationCryptobot {
                                     });
                                 }
 
-                                // Tendance Macro EMA
-                                let couleur_tendance = match signal.tendance {
-                                    Tendance::Haussiere => egui::Color32::GREEN,
-                                    Tendance::Baissiere => egui::Color32::LIGHT_RED,
-                                    Tendance::Neutre => egui::Color32::GRAY,
-                                };
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "Tendance EMA : {}",
-                                        signal.tendance.libelle()
-                                    ))
-                                    .strong()
-                                    .color(couleur_tendance),
-                                )
-                                .on_hover_text(format!(
-                                    "Tendance de fond, dans les deux sens.\n\
-                                     Hausse si la clôture est au-dessus de l'EMA {0}, baisse si elle est en dessous{1}.\n\
-                                     Neutre si les critères ne s'accordent pas.\n\
-                                     Utilité : ne retenir que les mouvements alignés sur la tendance. \
-                                     Neutre = score 0.\n\
-                                     Poids dans le score : 40 pts.",
-                                    strat.filtre_macro.periode_ema,
-                                    if strat.filtre_macro.utiliser_supertrend {
-                                        format!(
-                                            ", confirmée par le Supertrend (ATR {} × {}) de même sens",
-                                            strat.filtre_macro.periode_supertrend,
-                                            strat.filtre_macro.multiplicateur_supertrend
-                                        )
-                                    } else {
-                                        String::new()
-                                    }
-                                ));
-
-                                // ADX avec indicateur de validation
-                                ui.horizontal(|ui| {
-                                    ui.label(format!("Force ADX : {:.1}", signal.adx))
-                                        .on_hover_text(format!(
-                                            "ADX (Average Directional Index), période {}.\n\
-                                             Mesure la force de la tendance (0 à 100), pas son sens.\n\
-                                             Valide si ADX ≥ {:.0}.\n\
-                                             Utilité : écarter les marchés sans direction (range) où les signaux sont peu fiables.\n\
-                                             Poids dans le score : 30 pts.",
-                                            strat.adx.periode,
-                                            strat.adx.seuil_minimal
-                                        ));
-                                    if signal.adx_valide {
-                                        ui.label(
-                                            egui::RichText::new("✔ OK").color(egui::Color32::GREEN),
-                                        );
-                                    } else {
-                                        ui.label(
-                                            egui::RichText::new("✖ FAIBLE")
-                                                .color(egui::Color32::DARK_GRAY),
-                                        );
-                                    }
-                                });
-
-                                // Surtension Volume avec validation
-                                ui.horizontal(|ui| {
-                                    ui.label(format!(
-                                        "Surtension Volume : {:.2}x",
-                                        signal.ratio_volume
-                                    ))
-                                    .on_hover_text(format!(
-                                        "Ratio = volume de la bougie / moyenne des {} derniers volumes.\n\
-                                         Cassure si le ratio dépasse {:.2}x.\n\
-                                         Utilité : confirmer qu'un mouvement est soutenu par une vraie participation du marché.\n\
-                                         Poids dans le score : 30 pts.",
-                                        strat.volume.periode_moyenne_mobile,
-                                        strat.volume.multiplicateur
-                                    ));
-                                    if signal.volume_valide {
-                                        ui.label(
-                                            egui::RichText::new("✔ CASSURE")
-                                                .color(egui::Color32::GREEN),
-                                        );
-                                    } else {
-                                        ui.label(
-                                            egui::RichText::new("✖ NORMAL")
-                                                .color(egui::Color32::DARK_GRAY),
-                                        );
-                                    }
-                                });
-
-                                ui.add_space(6.0);
-
-                                // Jauge de score corrigée (calcul f32 explicite)
-                                ui.label(format!("Score global : {}/100", signal.score))
-                                    .on_hover_text(
-                                        "Somme des critères : Macro 40 + ADX 30 + Volume 30.\n\
-                                         Score à 0 si la tendance de fond est neutre.\n\
-                                         Alerte si le score atteint le seuil d'alerte réglé dans la barre de paramètres.",
-                                    );
-
-                                let ratio_score = (signal.score as f32) / 100.0;
-                                let couleur_barre = if signal.score >= strat.score_min_alerte.min(100) as u8 {
-                                    egui::Color32::GREEN
-                                } else if signal.score >= 50 {
-                                    egui::Color32::YELLOW
-                                } else {
-                                    egui::Color32::GRAY
-                                };
-
-                                ui.add(
-                                    egui::ProgressBar::new(ratio_score)
-                                        .fill(couleur_barre)
-                                        .animate(signal.est_alerte),
-                                );
+                                afficher_indicateurs(ui, signal, &strat);
 
                                 let portee = Portee::Paire(symbole.clone());
                                 let propre = self.parametrages.a_un_reglage_propre(&portee);
@@ -1921,6 +2274,7 @@ impl eframe::App for ApplicationCryptobot {
                         }
                     }
                 });
+                }
             });
             for (symbole, strat) in modifications {
                 self.parametrages.ecrire(&Portee::Paire(symbole), strat);

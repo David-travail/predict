@@ -639,10 +639,20 @@ async fn boucle_console(
         tokio::select! {
             signal = rx_signaux.recv() => {
                 let Some(s) = signal else { return Ok(()) };
-                if rejeu && s.est_alerte {
+                if rejeu && s.nouvelle_alerte {
+                    let signaux: Vec<&str> =
+                        s.signaux_detection.iter().map(|d| d.signal.libelle()).collect();
                     println!(
-                        "[{}] ALERTE {} {} | Prix: {:.2} | ADX: {:.1} | Vol Ratio: {:.2}x | SCORE: {}/100",
-                        s.horodatage, s.symbole, s.tendance.libelle(), s.prix, s.adx, s.ratio_volume, s.score
+                        "[{}] {} {} {} | Prix: {:.2} | ADX: {:.1} | RSI: {} | Signaux: {} | SCORE: {}/100",
+                        s.horodatage,
+                        s.niveau.icone(s.direction_alerte),
+                        s.symbole,
+                        s.niveau.libelle(s.direction_alerte),
+                        s.prix,
+                        s.adx,
+                        s.rsi.map_or("—".to_string(), |r| format!("{r:.1}")),
+                        if signaux.is_empty() { "—".to_string() } else { signaux.join(", ") },
+                        s.score
                     );
                 }
             }
