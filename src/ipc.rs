@@ -174,7 +174,7 @@ impl Instantane {
             self.nb_messages += 1;
             self.dernier_message = Some(Instant::now());
         }
-        if signal.est_alerte {
+        if signal.est_alerte || signal.nouvelle_alerte {
             self.journaliser(ContenuEvenement::Alerte(signal.clone()));
         }
         self.paires.insert(signal.symbole.clone(), signal);
@@ -793,6 +793,7 @@ mod tests {
             est_alerte: alerte,
             unite: "1h".to_string(),
             horodatage: "2026-01-01 10:00".to_string(),
+            ..SignalVisuel::default()
         }
     }
 

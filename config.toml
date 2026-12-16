@@ -1,6 +1,46 @@
 [pairs]
-symbols = ["BTCEUR", "ETHEUR", "XRPEUR", "SOLEUR"]
+# Paires réelles, lues sur les plateformes. Famille par défaut : exposition (prix en euros).
+symbols = ["BTCEUR", "ETHEUR", "XRPEUR", "SOLEUR", "PAXGEUR"]
 #symbols = ["BTCEUR"]
+
+# Famille des paires réelles : exposition (défaut), rotation ou refuge.
+[pairs.types]
+PAXGEUR = "refuge"
+
+# Plateformes à interroger pour une paire (défaut : toutes celles cochées). PAXG/EUR n'est
+# cotée que sur Kraken.
+[pairs.sources]
+PAXGEUR = ["kraken"]
+
+# Sources concordantes exigées pour une paire (défaut : 2, ou 1 si une seule plateforme).
+[pairs.sources_min]
+PAXGEUR = 1
+
+# Paires calculées dans le moteur : clôture = numérateur ÷ dénominateur, bougie par bougie à
+# la même heure d'ouverture (même période requise). Pas de volume : critère volume ignoré.
+[pairs.synthetiques.ETHBTC]
+numerateur = "ETHEUR"
+denominateur = "BTCEUR"
+type = "rotation"
+
+[pairs.synthetiques.SOLBTC]
+numerateur = "SOLEUR"
+denominateur = "BTCEUR"
+type = "rotation"
+
+[pairs.synthetiques.XRPBTC]
+numerateur = "XRPEUR"
+denominateur = "BTCEUR"
+type = "rotation"
+
+[pairs.synthetiques.PAXGBTC]
+numerateur = "PAXGEUR"
+denominateur = "BTCEUR"
+type = "refuge"
+
+[alertes]
+# Paires d'exposition en vigilance dans le même sens qui déclenchent la vigilance générale.
+min_paires_diffusion = 3
 
 [timeframes]
 execution = "1h"
@@ -21,6 +61,17 @@ min_threshold = 22.0
 [strategy.volume]
 sma_period = 20
 multiplier = 1.2
+
+# Détection précoce (utilisée en l'absence de parametres.toml, comme le reste de [strategy]).
+[strategy.detection]
+signaux_precoces_actifs = true
+rsi_period = 14
+pivot_fenetre = 5          # bougies de chaque côté d'un plus haut / plus bas local
+ecart_periode = 22         # fenêtre des extrêmes et période de l'ATR de l'écart extrême
+ecart_atr_mult = 3.0
+divergence_validite = 10   # bougies de validité d'une divergence ou d'un croisement DI
+min_signaux_precoces = 2   # signaux concordants pour la vigilance
+adx_mode = "seuil"         # seuil | di | pente : critère ADX de la confirmation
 
 [network]
 rate_limit_ms = 200
@@ -49,7 +100,10 @@ chat_id = ""
 engine_start = true    # « Moteur démarré » à chaque lancement d'un mode
 engine_stop = true     # « Moteur arrêté » à l'arrêt du processus
 ui_connection = true   # connexion / déconnexion des IHM (mode --serve)
-trend_reversal = true  # retournements de tendance en temps réel
+trend_reversal = true  # 🔴 retournement à la baisse confirmé
+trend_warning = true   # ⚠️ vigilance à la baisse sur une paire
+trend_warning_global = true  # 🟠 vigilance générale (marché entier)
+trend_recovery = true  # 🔵 reprise : vigilance ou retournement à la hausse
 
 # Réglages par paire : ils se gèrent dans l'IHM (Copier / Coller / Copier vers… / Sauvegarder)
 # et sont enregistrés dans parametres.toml, prioritaire sur ce fichier. [strategy] ci-dessus

@@ -1,7 +1,9 @@
 use crate::client::{ClientMoteur, RetourReseau};
 use crate::serveurs::{ServeursConnus, normaliser_adresse};
 use crate::config::{ChoixNotifications, ConfigurationStrategie, Parametrages, Portee};
-use crate::core::modeles::Tendance;
+use crate::core::detection::{SignalDetection, SignalPrecoce};
+use crate::core::modeles::{DirectionAlerte, Tendance, TypePaire};
+use crate::core::niveaux::NiveauAlerte;
 use crate::data::sources::Fournisseur;
 use crate::protocole::{
     ContenuDossier, ContenuEvenement, EtatMoteur, ReponseMoteur, RequeteIhm, RessourcesServeur,
@@ -54,7 +56,7 @@ pub enum CommandeMoteur {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SignalVisuel {
     /// Numéro de session : les signaux d'un ancien mode sont ignorés par l'IHM.
     pub generation: u64,
@@ -71,6 +73,39 @@ pub struct SignalVisuel {
     pub est_alerte: bool,
     pub unite: String,
     pub horodatage: String,
+    /// Niveau d'alerte affiché (vigilance générale comprise) et son sens.
+    #[serde(default)]
+    pub niveau: NiveauAlerte,
+    #[serde(default)]
+    pub direction_alerte: Option<DirectionAlerte>,
+    /// Dernier sens confirmé (EMA, Supertrend, ADX, volume).
+    #[serde(default)]
+    pub tendance_confirmee: Option<DirectionAlerte>,
+    /// Vigilance générale en cours sur le marché.
+    #[serde(default)]
+    pub vigilance_generale: Option<DirectionAlerte>,
+    #[serde(default)]
+    pub rsi: Option<f64>,
+    #[serde(default)]
+    pub di_plus: Option<f64>,
+    #[serde(default)]
+    pub di_moins: Option<f64>,
+    #[serde(default)]
+    pub adx_en_hausse: bool,
+    #[serde(default)]
+    pub type_paire: TypePaire,
+    /// Paire calculée dans le moteur (pas de volume).
+    #[serde(default)]
+    pub synthetique: bool,
+    /// Plateformes qui fournissent la paire en temps réel.
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// Signaux de détection précoce actifs.
+    #[serde(default)]
+    pub signaux_detection: Vec<SignalDetection>,
+    /// Vrai si la bougie clôturée fait apparaître un niveau notifiable (vigilance, confirmation).
+    #[serde(default)]
+    pub nouvelle_alerte: bool,
 }
 
 /// Intervalles de bougies acceptés par Binance.

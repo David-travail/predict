@@ -111,6 +111,8 @@ fn calculer_series(bougies: &[Bougie], periode: usize) -> Option<SeriesAdx> {
 ///
 /// Entrées : bougies chronologiques et période (lissage de Wilder).
 /// Sortie : ADX entre 0 et 100, ou `None` s'il y a moins de 2 × `periode` bougies.
+// API historique conservée ; le moteur utilise `calculer_adx_detaille`.
+#[allow(dead_code)]
 pub fn calculer_adx(bougies: &[Bougie], periode: usize) -> Option<f64> {
     calculer_series(bougies, periode)?.adx.last().copied().flatten()
 }

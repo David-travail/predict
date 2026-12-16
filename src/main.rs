@@ -12,25 +12,28 @@ mod protocole;
 mod serveurs;
 mod ui;
 
-use crate::config::{ConfigurationApplication, ConfigurationStrategie, Parametrages};
-use crate::core::modeles::{AnalyseTechnique, Bougie, Tendance};
-use crate::core::scoring::calculer_score;
+use crate::config::{ConfigurationApplication, Parametrages};
+use crate::core::detection::{AnalyseBougie, analyser};
+use crate::core::messages::{AlertePaire, message_generale, message_paire};
+use crate::core::modeles::{DirectionAlerte, TypePaire};
+use crate::core::niveaux::{EtatAlertes, NiveauAlerte, NiveauPaire};
+use crate::core::rapport::{self, CollecteRapport, PointRapport};
+use crate::core::synthetiques::{combiner, construire_historique, reconstruire_par_produit};
+use crate::core::modeles::Bougie;
 use crate::data::rest::{telecharger_bougies_periode, telecharger_plage_bougies};
 use crate::data::simulation::{generer_historique_fictif, simuler_flux_temps_reel};
-use crate::data::sources::{Agregateur, BougieSourcee, Fournisseur, agreger_historique};
+use crate::data::sources::{
+    Agregateur, BougieSourcee, ExigencesSources, Fournisseur, agreger_historique,
+};
 use crate::data::telegram::{
     ConfigurationTelegram as ConfigurationCanalTelegram, NotificateurTelegram, TypeNotification,
 };
 use crate::data::websocket::ecouter_flux_temps_reel;
-use crate::indicators::adx::calculer_adx;
-use crate::indicators::ema::calculer_ema;
-use crate::indicators::supertrend::supertrend_haussier;
-use crate::indicators::volume::{calculer_sma, valider_cassure_volume};
 use crate::ui::{CommandeMoteur, ModeExecution, NotificationMoteur, SignalVisuel};
 
 use chrono::{Local, NaiveDate};
 use clap::{Parser, ValueEnum};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -406,7 +409,7 @@ fn executer(_avec_arguments: bool) -> Result<(), Box<dyn std::error::Error>> {
             date_debut,
             date_fin,
             chemin_fichier,
-            symboles_test: config.paires.symboles.clone(),
+            symboles_test: config.paires.toutes(),
             parametrages,
             fournisseurs: config.sources_donnees.fournisseurs.clone(),
         })?;
@@ -494,7 +497,7 @@ fn demarrage_initial(config: &ConfigurationApplication, parametrages: &Parametra
         date_debut: String::new(),
         date_fin: String::new(),
         chemin_fichier: String::new(),
-        symboles_test: config.paires.symboles.clone(),
+        symboles_test: config.paires.toutes(),
         parametrages: parametrages.clone(),
         fournisseurs: config.sources_donnees.fournisseurs.clone(),
     }
@@ -503,7 +506,7 @@ fn demarrage_initial(config: &ConfigurationApplication, parametrages: &Parametra
 /// État de départ du serveur, cohérent avec `demarrage_initial`.
 fn etat_initial(config: &ConfigurationApplication, parametrages: &Parametrages) -> ipc::EtatInitial {
     ipc::EtatInitial {
-        symboles: config.paires.symboles.clone(),
+        symboles: config.paires.toutes(),
         parametrages: parametrages.clone(),
         fournisseurs: config.sources_donnees.fournisseurs.clone(),
         mode: ModeExecution::TempsReel,
@@ -526,7 +529,7 @@ fn lancer_ihm(
     intervalle: Duration,
 ) -> Result<(), eframe::Error> {
     let fournisseurs = config.sources_donnees.fournisseurs.clone();
-    let symboles = config.paires.symboles.clone();
+    let symboles = config.paires.toutes();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 600.0]),
         ..Default::default()
@@ -664,7 +667,15 @@ struct Contexte {
     parametrages: Parametrages,
     fournisseurs: Vec<Fournisseur>,
     notificateur: Option<NotificateurTelegram>,
-    dernieres_tendances: Mutex<HashMap<String, Tendance>>,
+    /// Niveaux d'alerte de chaque paire et vigilance générale.
+    alertes: Mutex<EtatAlertes>,
+    /// Plateformes qui fournissent chaque paire réelle en temps réel (pour l'IHM).
+    sources_paires: std::sync::Mutex<HashMap<String, Vec<String>>>,
+    /// Dernière bougie reçue (ouverte ou clôturée) de chaque paire réelle, pour calculer les
+    /// paires synthétiques.
+    courantes: Mutex<HashMap<String, Bougie>>,
+    /// Niveaux collectés pendant un rejeu, pour le rapport (backtests seulement).
+    rapport: Option<Mutex<CollecteRapport>>,
 }
 
 type Historiques = HashMap<String, Vec<Bougie>>;
@@ -739,7 +750,14 @@ async fn moteur(
             } else {
                 None
             },
-            dernieres_tendances: Mutex::new(HashMap::new()),
+            alertes: Mutex::new(EtatAlertes::default()),
+            sources_paires: std::sync::Mutex::new(HashMap::new()),
+            courantes: Mutex::new(HashMap::new()),
+            rapport: matches!(
+                mode,
+                ModeExecution::BacktestPeriode | ModeExecution::BacktestFichier
+            )
+            .then(|| Mutex::new(CollecteRapport::default())),
         };
         session = Some(tokio::spawn(async move {
             let resultat = match mode {
@@ -832,18 +850,47 @@ impl Contexte {
 
     /// Charge, agrège puis écoute les bougies des fournisseurs sélectionnés.
     ///
+    /// Chaque paire n'est demandée qu'aux plateformes qui la cotent (`[pairs.sources]`) et
+    /// exige son propre nombre de sources concordantes (`[pairs.sources_min]`).
+    ///
     /// Entrées : configuration et paramétrages de la session, ainsi que ses canaux de sortie.
     /// Sortie : `Ok(())` à l'arrêt normal ou `Err` si l'historique de préchauffage est insuffisant.
     async fn temps_reel(&self) -> Result<(), String> {
         let symboles = &self.config.paires.symboles;
         let fournisseurs = &self.fournisseurs;
 
+        let mut exigences = ExigencesSources::uniformes(fournisseurs);
+        let mut fournisseurs_par_paire: HashMap<String, Vec<Fournisseur>> = HashMap::new();
+        for symbole in symboles {
+            let choisis = self.config.paires.fournisseurs_de(symbole, fournisseurs);
+            if choisis.is_empty() {
+                let possibles = self
+                    .config
+                    .paires
+                    .sources
+                    .get(symbole)
+                    .map(|f| f.iter().map(|f| f.libelle()).collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "Aucune plateforme cochée ne fournit {symbole} : cochez {possibles}."
+                ));
+            }
+            exigences.definir(symbole, &choisis, self.config.paires.sources_min_de(symbole));
+            fournisseurs_par_paire.insert(symbole.to_uppercase(), choisis);
+        }
+        if let Ok(mut sources) = self.sources_paires.lock() {
+            *sources = fournisseurs_par_paire
+                .iter()
+                .map(|(s, f)| (s.clone(), f.iter().map(|f| f.libelle().to_string()).collect()))
+                .collect();
+        }
+
         self.statut("Téléchargement de l'historique multi-sources...");
         let mut bougies_sources = Vec::new();
         let mut erreurs_sources = Vec::new();
         for symbole in symboles {
             let unite = &self.parametrages.resoudre(symbole).unite_temps;
-            for fournisseur in fournisseurs {
+            for fournisseur in &fournisseurs_par_paire[&symbole.to_uppercase()] {
                 info!(
                     "Téléchargement de l'historique {} pour {}...",
                     fournisseur.libelle(),
@@ -906,7 +953,7 @@ impl Contexte {
             .filter(|bougie| !bougie.bougie.cloturee)
             .cloned()
             .collect();
-        let bougies_agregees = agreger_historique(bougies_sources, fournisseurs);
+        let bougies_agregees = agreger_historique(bougies_sources, &exigences);
         let mut historiques = Historiques::new();
         for symbole in symboles {
             let mut bougies: Vec<_> = bougies_agregees
@@ -927,8 +974,9 @@ impl Contexte {
             bougies.drain(..bougies.len() - BOUGIES_PRECHAUFFAGE);
             historiques.insert(symbole.to_uppercase(), bougies);
         }
+        self.ajouter_synthetiques(&mut historiques, None);
 
-        self.initialiser_tendances(&historiques).await;
+        self.amorcer(&historiques).await;
         if !self.publier_dernieres(&historiques).await {
             return Ok(());
         }
@@ -944,6 +992,15 @@ impl Contexte {
         let mut flux = tokio::task::JoinSet::new();
         for (unite, groupe) in self.parametrages.par_unite(symboles) {
             for fournisseur in fournisseurs {
+                // Chaque plateforme n'est interrogée que pour les paires qu'elle cote.
+                let groupe: Vec<String> = groupe
+                    .iter()
+                    .filter(|s| fournisseurs_par_paire[&s.to_uppercase()].contains(fournisseur))
+                    .cloned()
+                    .collect();
+                if groupe.is_empty() {
+                    continue;
+                }
                 match fournisseur {
                     Fournisseur::Binance => {
                         let (tx_binance, mut rx_binance) = mpsc::channel::<Bougie>(100);
@@ -970,7 +1027,6 @@ impl Contexte {
                     }
                     Fournisseur::Kraken => {
                         let tx = tx_bougies.clone();
-                        let groupe = groupe.clone();
                         let unite = unite.clone();
                         flux.spawn(async move {
                             crate::data::kraken::ecouter_flux_temps_reel(&groupe, &unite, tx).await
@@ -978,7 +1034,6 @@ impl Contexte {
                     }
                     Fournisseur::Coinbase => {
                         let tx = tx_bougies.clone();
-                        let groupe = groupe.clone();
                         let unite = unite.clone();
                         flux.spawn(async move {
                             crate::data::coinbase::ecouter_flux_temps_reel(&groupe, &unite, tx)
@@ -991,24 +1046,24 @@ impl Contexte {
         drop(tx_bougies);
         tokio::select! {
             _ = flux.join_all() => {}
-            _ = self.traiter_flux_agrege(&mut historiques, rx_bougies, fournisseurs, bougies_initiales) => {}
+            _ = self.traiter_flux_agrege(&mut historiques, rx_bougies, exigences, bougies_initiales) => {}
         }
         Ok(())
     }
 
     /// Agrège les mises à jour reçues et les transmet à l'analyse du moteur.
     ///
-    /// Entrées : historiques à compléter, canal multi-sources, fournisseurs attendus et bougies
+    /// Entrées : historiques à compléter, canal multi-sources, exigences de sources et bougies
     /// initiales à intégrer.
     /// Sortie : se termine lorsque le canal est fermé ou que l'envoi à l'IHM échoue.
     async fn traiter_flux_agrege(
         &self,
         historiques: &mut Historiques,
         mut rx: mpsc::Receiver<BougieSourcee>,
-        fournisseurs: &[Fournisseur],
+        exigences: ExigencesSources,
         bougies_initiales: Vec<BougieSourcee>,
     ) {
-        let mut agregateur = Agregateur::nouveau(fournisseurs, Duration::from_secs(5));
+        let mut agregateur = Agregateur::nouveau(exigences, Duration::from_secs(5));
         for bougie_sourcee in bougies_initiales {
             if let Some(bougie) = agregateur.recevoir(bougie_sourcee)
                 && self
@@ -1061,6 +1116,8 @@ impl Contexte {
             })
             .collect();
 
+        self.ajouter_synthetiques(&mut historiques, None);
+        self.amorcer(&historiques).await;
         if !self.publier_dernieres(&historiques).await {
             return Ok(());
         }
@@ -1080,9 +1137,76 @@ impl Contexte {
         Ok(())
     }
 
+    /// Paires réelles nécessaires à une sélection : les paires réelles choisies et les
+    /// composantes des paires calculées choisies.
+    fn paires_reelles(&self, selection: &[String]) -> Vec<String> {
+        let mut reelles: Vec<String> = Vec::new();
+        let mut ajouter = |s: &str| {
+            let s = s.to_uppercase();
+            if !reelles.contains(&s) {
+                reelles.push(s);
+            }
+        };
+        for symbole in selection {
+            match self.config.paires.synthetiques.get(&symbole.to_uppercase()) {
+                Some(definition) => {
+                    ajouter(&definition.numerateur);
+                    ajouter(&definition.denominateur);
+                }
+                None => ajouter(symbole),
+            }
+        }
+        reelles
+    }
+
+    /// Télécharge une paire sur Binance. Une paire en euros que Binance ne cote pas (ex.
+    /// PAXGEUR) est reconstruite par produit : actif/BTC × BTC/EUR.
+    ///
+    /// Entrées : symbole, bornes en millisecondes.
+    /// Sortie : `(préchauffage, plage, note)` ; la note décrit une reconstruction.
+    async fn telecharger_binance(
+        &self,
+        symbole: &str,
+        debut_ms: i64,
+        fin_ms: i64,
+    ) -> Result<(Vec<Bougie>, Vec<Bougie>, Option<String>), String> {
+        let unite = &self.parametrages.resoudre(symbole).unite_temps;
+        let direct = telecharger_periode_binance(symbole, unite, debut_ms, fin_ms, self.delai_reseau()).await;
+        let erreur = match direct {
+            Ok((prechauffage, plage)) if !plage.is_empty() => return Ok((prechauffage, plage, None)),
+            Ok(_) => format!("aucune donnée Binance pour {symbole}"),
+            Err(erreur) => erreur,
+        };
+        let Some(base) = symbole.to_uppercase().strip_suffix("EUR").map(str::to_string) else {
+            return Err(erreur);
+        };
+        if base == "BTC" || base.is_empty() {
+            return Err(erreur);
+        }
+        let actif = format!("{base}BTC");
+        info!("{symbole} absente de Binance : reconstruction par {actif} × BTCEUR");
+        let (pre_a, plage_a) =
+            telecharger_periode_binance(&actif, unite, debut_ms, fin_ms, self.delai_reseau())
+                .await
+                .map_err(|e| format!("{erreur} ; reconstruction impossible : {e}"))?;
+        let (pre_p, plage_p) =
+            telecharger_periode_binance("BTCEUR", unite, debut_ms, fin_ms, self.delai_reseau())
+                .await
+                .map_err(|e| format!("{erreur} ; reconstruction impossible : {e}"))?;
+        let plage = reconstruire_par_produit(symbole, &plage_a, &plage_p);
+        if plage.is_empty() {
+            return Err(format!("{erreur} ; reconstruction par {actif} × BTCEUR vide"));
+        }
+        Ok((
+            reconstruire_par_produit(symbole, &pre_a, &pre_p),
+            plage,
+            Some(format!("{symbole} reconstruite par {actif} × BTCEUR (Binance)")),
+        ))
+    }
+
     /// Télécharge sur Binance la plage `[debut, fin]` de chaque paire puis la rejoue bougie par bougie.
     ///
-    /// Entrées : dates au format `AAAA-MM-JJ` et symboles à tester.
+    /// Entrées : dates au format `AAAA-MM-JJ` et symboles à tester (réels ou calculés).
     /// Sortie : résultat du rejeu, ou erreur de date, de téléchargement, d'écriture ou de traitement.
     async fn test_periode(
         &self,
@@ -1094,46 +1218,32 @@ impl Contexte {
         if symboles.is_empty() {
             return Err("Sélectionnez au moins une paire à jouer.".into());
         }
+        let reelles = self.paires_reelles(symboles);
 
         let mut historiques = Historiques::new();
         let mut rejeu = Vec::new();
         let mut sauvegarde: Vec<Bougie> = Vec::new();
-        for (i, symbole) in symboles.iter().enumerate() {
-            let unite = &self.parametrages.resoudre(symbole).unite_temps;
+        let mut notes = Vec::new();
+        for (i, symbole) in reelles.iter().enumerate() {
             self.statut(format!(
                 "Téléchargement de {symbole} ({}/{}) du {debut} au {fin}...",
                 i + 1,
-                symboles.len()
+                reelles.len()
             ));
-
-            let mut prechauffage = telecharger_bougies_periode(
-                symbole,
-                unite,
-                None,
-                Some(debut_ms - 1),
-                BOUGIES_PRECHAUFFAGE,
-                self.delai_reseau(),
-            )
-            .await
-            .map_err(|e| format!("Préchauffage impossible pour {symbole} : {e}"))?;
-            prechauffage.retain(|b| b.cloturee);
-
-            let mut plage =
-                telecharger_plage_bougies(symbole, unite, debut_ms, fin_ms, self.delai_reseau())
-                    .await
-                    .map_err(|e| format!("Téléchargement impossible pour {symbole} : {e}"))?;
-            plage.retain(|b| b.cloturee);
+            let (prechauffage, plage, note) = self.telecharger_binance(symbole, debut_ms, fin_ms).await?;
             if plage.is_empty() {
                 return Err(format!(
                     "Aucune donnée Binance pour {symbole} du {debut} au {fin}"
                 ));
             }
-
+            notes.extend(note);
             historiques.insert(symbole.to_uppercase(), prechauffage.clone());
             sauvegarde.extend(prechauffage);
             sauvegarde.extend(plage.iter().cloned());
             rejeu.extend(plage);
         }
+        let selection: HashSet<String> = symboles.iter().map(|s| s.to_uppercase()).collect();
+        self.ajouter_synthetiques(&mut historiques, Some(&selection));
 
         // Le jeu de données est conservé pour pouvoir le rejouer via le mode « Fichier Local ».
         let fichier = format!("historique_{}_{}.json", debut.trim(), fin.trim());
@@ -1144,17 +1254,22 @@ impl Contexte {
             .map_err(|e| format!("Écriture de '{fichier}' impossible : {e}"))?;
         info!("Jeu de données enregistré dans {fichier}");
 
+        let mut description = format!("du {debut} au {fin} (données dans {fichier})");
+        if !notes.is_empty() {
+            description.push_str(&format!(" ; {}", notes.join(" ; ")));
+        }
         self.rejouer(
             historiques,
             rejeu,
-            &format!("du {debut} au {fin} (données dans {fichier})"),
+            &description,
+            &format!("rapport_{}_{}.txt", debut.trim(), fin.trim()),
         )
         .await
     }
 
     /// Charge, filtre puis rejoue un fichier JSON contenant une liste de bougies.
     ///
-    /// Entrées : chemin du fichier et symboles à tester.
+    /// Entrées : chemin du fichier et symboles à tester (réels ou calculés).
     /// Sortie : résultat du rejeu, ou erreur si le fichier ou les symboles sont invalides.
     async fn test_fichier(&self, chemin: &str, symboles: &[String]) -> Result<(), String> {
         if !chemin.to_lowercase().ends_with(".json") {
@@ -1170,7 +1285,8 @@ impl Contexte {
             .map_err(|e| format!("Lecture de '{chemin}' impossible : {e}"))?;
         let bougies: Vec<Bougie> = serde_json::from_str(&contenu)
             .map_err(|e| format!("Fichier '{chemin}' invalide : {e}"))?;
-        let mut bougies = filtrer_bougies_par_symboles(bougies, symboles, chemin)?;
+        let reelles = self.paires_reelles(symboles);
+        let mut bougies = filtrer_bougies_par_symboles(bougies, &reelles, chemin)?;
         for bougie in &mut bougies {
             bougie.cloturee = true;
         }
@@ -1181,22 +1297,31 @@ impl Contexte {
                 .entry(bougie.symbole.to_uppercase())
                 .or_default();
         }
-        self.rejouer(historiques, bougies, chemin).await
+        let selection: HashSet<String> = symboles.iter().map(|s| s.to_uppercase()).collect();
+        self.ajouter_synthetiques(&mut historiques, Some(&selection));
+        let nom = std::path::Path::new(chemin)
+            .file_stem()
+            .map_or("fichier".into(), |n| n.to_string_lossy().into_owned());
+        self.rejouer(historiques, bougies, chemin, &format!("rapport_{nom}.txt")).await
     }
 
-    /// Analyse les bougies dans l'ordre chronologique, toutes paires confondues.
+    /// Analyse les bougies dans l'ordre chronologique, toutes paires confondues, puis écrit
+    /// le rapport de mesure des alertes.
     ///
-    /// Entrées : historiques de préchauffage, bougies à rejouer et description affichée du test.
+    /// Entrées : historiques de préchauffage, bougies à rejouer, description affichée du test et
+    /// nom du fichier de rapport.
     /// Sortie : `Ok(())` à la fin ou à l'arrêt de l'IHM, sinon erreur de traitement.
     async fn rejouer(
         &self,
         mut historiques: Historiques,
         mut bougies: Vec<Bougie>,
         description: &str,
+        fichier_rapport: &str,
     ) -> Result<(), String> {
         bougies.sort_by_key(|b| b.instant_ouverture);
         let total = bougies.len();
         self.statut(format!("Analyse de {total} bougies {description}..."));
+        self.amorcer(&historiques).await;
 
         let mut alertes = 0;
         for bougie in bougies {
@@ -1207,8 +1332,29 @@ impl Contexte {
             }
         }
 
+        if let Some(collecte) = &self.rapport {
+            let familles = self.familles_de(&historiques);
+            let texte = rapport::rediger(
+                &*collecte.lock().await,
+                &familles,
+                description,
+                rapport::SEUIL_RETOURNEMENT_DEFAUT,
+                rapport::HORIZON_DEFAUT,
+            );
+            info!("\n{texte}");
+            match tokio::fs::write(fichier_rapport, &texte).await {
+                Ok(()) => {
+                    let _ = self.tx_statut.send((
+                        self.generation,
+                        NotificationMoteur::Info(format!("📄 Rapport écrit dans {fichier_rapport}")),
+                    ));
+                }
+                Err(e) => self.erreur(format!("Écriture de '{fichier_rapport}' impossible : {e}")),
+            }
+        }
+
         self.statut(format!(
-            "✅ Test terminé {description} : {total} bougies analysées, {alertes} alertes"
+            "✅ Test terminé {description} : {total} bougies analysées, {alertes} alertes (rapport : {fichier_rapport})"
         ));
         Ok(())
     }
@@ -1229,39 +1375,195 @@ impl Contexte {
         }
     }
 
-    /// Envoie à l'IHM la dernière bougie clôturée de chaque paire.
+    /// Envoie à l'IHM le dernier état de chaque paire (dernière bougie clôturée).
     ///
     /// Entrée : historiques indexés par symbole.
     /// Sortie : `true` si tous les signaux ont été envoyés, `false` si l'IHM est fermée.
     async fn publier_dernieres(&self, historiques: &Historiques) -> bool {
-        for historique in historiques.values() {
-            if let Some(derniere) = historique.last() {
-                let signal = construire_signal(
-                    historique,
-                    derniere,
-                    self.parametrages.resoudre(&derniere.symbole),
-                    self.generation,
-                    false,
-                );
-                if self.tx_ui.send(signal).await.is_err() {
-                    return false;
-                }
+        for (symbole, historique) in historiques {
+            let Some(derniere) = historique.last() else { continue };
+            let synthetique = self.config.paires.est_synthetique(symbole);
+            let Some(analyse) = analyser(historique, self.parametrages.resoudre(symbole), !synthetique)
+            else {
+                continue;
+            };
+            let infos = self.infos_signal(symbole, false).await;
+            let signal = construire_signal(historique, derniere, &analyse, infos, self.generation, false);
+            if self.tx_ui.send(signal).await.is_err() {
+                return false;
             }
         }
         true
     }
 
-    /// Met à jour l'historique, analyse une bougie et envoie le signal à l'IHM.
+    /// Bougies récentes (évaluées sans notification) pour amorcer les niveaux d'alerte.
+    const BOUGIES_AMORCAGE: usize = 100;
+
+    /// Amorce les niveaux d'alerte sur la fin des historiques, sans rien notifier : un
+    /// redémarrage ne renvoie pas d'alertes déjà connues.
+    ///
+    /// Entrée : historiques de préchauffage.
+    async fn amorcer(&self, historiques: &Historiques) {
+        let mut alertes = self.alertes.lock().await;
+        *alertes = EtatAlertes::default();
+        for (symbole, historique) in historiques {
+            let strategie = self.parametrages.resoudre(symbole);
+            let synthetique = self.config.paires.est_synthetique(symbole);
+            let debut = historique.len().saturating_sub(Self::BOUGIES_AMORCAGE).max(1);
+            for fin in debut..=historique.len() {
+                if let Some(analyse) = analyser(&historique[..fin], strategie, !synthetique) {
+                    alertes.paire(symbole).evaluer(
+                        analyse.confirmation,
+                        &analyse.signaux,
+                        strategie.detection.min_signaux_precoces as usize,
+                    );
+                }
+            }
+        }
+        let familles = self.familles_de(historiques);
+        alertes.evaluer_generale(&familles, self.config.alertes.min_paires_diffusion, self.recence());
+    }
+
+    /// Famille de chaque paire de la session.
+    fn familles_de(&self, historiques: &Historiques) -> BTreeMap<String, TypePaire> {
+        historiques
+            .keys()
+            .map(|s| (s.clone(), self.config.paires.type_de(s)))
+            .collect()
+    }
+
+    /// Ancienneté maximale (en bougies) d'un retournement confirmé compté dans la vigilance
+    /// générale.
+    fn recence(&self) -> u64 {
+        u64::from(self.parametrages.generique.detection.validite)
+    }
+
+    /// Informations de niveau et de famille à joindre au signal d'une paire.
+    async fn infos_signal(&self, symbole: &str, nouvelle_alerte: bool) -> InfosSignal {
+        let alertes = self.alertes.lock().await;
+        let niveau = alertes.niveau_affiche(symbole, self.recence());
+        InfosSignal {
+            niveau,
+            tendance_confirmee: alertes.paires.get(symbole).and_then(|p| p.tendance_confirmee),
+            generale: alertes.generale,
+            famille: self.config.paires.type_de(symbole),
+            synthetique: self.config.paires.est_synthetique(symbole),
+            sources: self
+                .sources_paires
+                .lock()
+                .map(|s| s.get(symbole).cloned().unwrap_or_default())
+                .unwrap_or_default(),
+            nouvelle_alerte,
+        }
+    }
+
+    /// Ajoute aux historiques les paires calculées dont les deux composantes sont présentes.
+    ///
+    /// Entrées : historiques des paires réelles, et sélection éventuelle (backtest) : une paire
+    /// calculée absente de la sélection est ignorée.
+    fn ajouter_synthetiques(&self, historiques: &mut Historiques, selection: Option<&HashSet<String>>) {
+        for (symbole, definition) in &self.config.paires.synthetiques {
+            if selection.is_some_and(|s| !s.contains(symbole)) {
+                continue;
+            }
+            let (Some(numerateur), Some(denominateur)) = (
+                historiques.get(&definition.numerateur),
+                historiques.get(&definition.denominateur),
+            ) else {
+                continue;
+            };
+            let unite_n = &self.parametrages.resoudre(&definition.numerateur).unite_temps;
+            let unite_d = &self.parametrages.resoudre(&definition.denominateur).unite_temps;
+            if unite_n != unite_d {
+                let message = format!(
+                    "{symbole} ignorée : {} ({unite_n}) et {} ({unite_d}) n'ont pas la même période",
+                    definition.numerateur, definition.denominateur
+                );
+                warn!("{message}");
+                self.erreur(message);
+                continue;
+            }
+            let mut historique = construire_historique(symbole, numerateur, denominateur);
+            if historique.len() > HISTORIQUE_MAX {
+                historique.drain(..historique.len() - HISTORIQUE_MAX);
+            }
+            historiques.insert(symbole.clone(), historique);
+        }
+    }
+
+    /// Bougies des paires calculées qu'une bougie réelle permet de produire.
+    ///
+    /// Entrées : historiques et bougie réelle reçue (ouverte ou clôturée).
+    /// Sortie : bougies calculées à analyser ensuite (clôturées une seule fois).
+    async fn bougies_synthetiques(&self, historiques: &Historiques, bougie: &Bougie) -> Vec<Bougie> {
+        let symbole = bougie.symbole.to_uppercase();
+        if self.config.paires.synthetiques.is_empty() || self.config.paires.est_synthetique(&symbole) {
+            return Vec::new();
+        }
+        let mut courantes = self.courantes.lock().await;
+        courantes.insert(symbole.clone(), bougie.clone());
+        let mut produites = Vec::new();
+        for (synthetique, definition) in &self.config.paires.synthetiques {
+            let numerateur = definition.numerateur == symbole;
+            if !numerateur && definition.denominateur != symbole {
+                continue;
+            }
+            let Some(historique) = historiques.get(synthetique) else { continue };
+            let autre = if numerateur { &definition.denominateur } else { &definition.numerateur };
+            let meme_heure = |b: &&Bougie| b.instant_ouverture == bougie.instant_ouverture;
+            let Some(autre_bougie) = courantes
+                .get(autre)
+                .filter(meme_heure)
+                .or_else(|| historiques.get(autre).and_then(|h| h.last()).filter(meme_heure))
+            else {
+                continue;
+            };
+            let (n, d) = if numerateur { (bougie, autre_bougie) } else { (autre_bougie, bougie) };
+            let Some(combinee) = combiner(synthetique, n, d) else { continue };
+            // Une heure déjà clôturée pour la paire calculée n'est plus traitée.
+            if historique
+                .last()
+                .is_some_and(|l| l.instant_ouverture >= combinee.instant_ouverture)
+            {
+                continue;
+            }
+            produites.push(combinee);
+        }
+        produites
+    }
+
+    /// Traite une bougie réelle, puis les bougies des paires calculées qu'elle produit.
     ///
     /// Entrées : historiques à modifier, bougie à analyser et indicateur de rejeu.
-    /// Sortie : `Some(est_alerte)` si l'envoi réussit et si le symbole est connu, sinon `None`.
+    /// Sortie : `Some(nouvelle_alerte)` si l'envoi réussit et si le symbole est connu, sinon `None`.
     async fn traiter_bougie(
         &self,
         historiques: &mut Historiques,
         bougie: Bougie,
         rejeu: bool,
     ) -> Option<bool> {
-        let historique = historiques.get_mut(&bougie.symbole.to_uppercase())?;
+        let synthetiques = self.bougies_synthetiques(historiques, &bougie).await;
+        let resultat = self.analyser_et_publier(historiques, bougie, rejeu).await?;
+        for synthetique in synthetiques {
+            self.analyser_et_publier(historiques, synthetique, rejeu).await?;
+        }
+        Some(resultat)
+    }
+
+    /// Met à jour l'historique, analyse une bougie, évalue les niveaux d'alerte sur une bougie
+    /// clôturée (avec les notifications Telegram en temps réel) et envoie le signal à l'IHM.
+    ///
+    /// Entrées : historiques à modifier, bougie à analyser et indicateur de rejeu.
+    /// Sortie : `Some(nouvelle_alerte)` si l'envoi réussit et si le symbole est connu, sinon `None`.
+    async fn analyser_et_publier(
+        &self,
+        historiques: &mut Historiques,
+        bougie: Bougie,
+        rejeu: bool,
+    ) -> Option<bool> {
+        let symbole = bougie.symbole.to_uppercase();
+        let familles = self.familles_de(historiques);
+        let historique = historiques.get_mut(&symbole)?;
 
         // Une bougie en cours (mise à jour ~toutes les 2 s) n'est analysée qu'à titre provisoire.
         let provisoire;
@@ -1276,52 +1578,203 @@ impl Contexte {
             &provisoire
         };
 
-        let signal = construire_signal(
-            serie,
-            &bougie,
-            self.parametrages.resoudre(&bougie.symbole),
-            self.generation,
-            rejeu,
-        );
-        let est_alerte = signal.est_alerte;
-        if !rejeu && bougie.cloturee {
-            if let Some(notificateur) = &self.notificateur {
-                let mut tendances = self.dernieres_tendances.lock().await;
-                let direction =
-                    detecter_retournement(&mut tendances, &signal.symbole, signal.tendance);
-                if let Some(direction) = direction {
-                    let message = format!(
-                        "🔄 Retournement de tendance en {direction}\nPaire : {}\nPériode : {}\nPrix : {:.8}\nScore : {}/100\nHeure : {}",
-                        signal.symbole, signal.unite, signal.prix, signal.score, signal.horodatage
-                    );
-                    if let Err(erreur) = notificateur
-                        .notifier(TypeNotification::Retournement, message)
-                        .await {
-                        error!("Impossible d'envoyer l'alerte de retournement Telegram : {erreur}");
-                    }
-                }
-            }
-        }
-        self.tx_ui.send(signal).await.ok()?;
-        Some(est_alerte)
-    }
+        let strategie = self.parametrages.resoudre(&symbole);
+        let synthetique = self.config.paires.est_synthetique(&symbole);
+        let analyse = analyser(serie, strategie, !synthetique)?;
 
-    async fn initialiser_tendances(&self, historiques: &Historiques) {
-        let mut tendances = self.dernieres_tendances.lock().await;
-        tendances.clear();
-        for historique in historiques.values() {
-            if let Some(derniere) = historique.last() {
-                let tendance = calculer_tendance(
-                    historique,
-                    derniere,
-                    self.parametrages.resoudre(&derniere.symbole),
-                );
-                if tendance != Tendance::Neutre {
-                    tendances.insert(derniere.symbole.to_uppercase(), tendance);
+        let mut nouvelle_alerte = false;
+        let mut messages: Vec<(TypeNotification, String)> = Vec::new();
+        if bougie.cloturee {
+            let recence = self.recence();
+            let mut alertes = self.alertes.lock().await;
+            let (niveau, a_notifier) = alertes.paire(&symbole).evaluer(
+                analyse.confirmation,
+                &analyse.signaux,
+                strategie.detection.min_signaux_precoces as usize,
+            );
+            let (generale, generale_a_notifier) =
+                alertes.evaluer_generale(&familles, self.config.alertes.min_paires_diffusion, recence);
+            nouvelle_alerte = a_notifier;
+            let horodatage = horodatage(&bougie, rejeu);
+
+            if let (true, Some(sens)) = (a_notifier, niveau.direction) {
+                let type_notification = match (niveau.niveau, sens) {
+                    (_, DirectionAlerte::Hausse) => TypeNotification::Reprise,
+                    (NiveauAlerte::Confirme, _) => TypeNotification::Retournement,
+                    _ => TypeNotification::Vigilance,
+                };
+                let message = message_paire(&AlertePaire {
+                    symbole: &symbole,
+                    famille: self.config.paires.type_de(&symbole),
+                    niveau: niveau.niveau,
+                    sens,
+                    unite: &bougie.unite_temps,
+                    prix: bougie.cloture,
+                    signaux: &analyse.signaux,
+                    rsi: analyse.rsi,
+                    horodatage: &horodatage,
+                });
+                if !rejeu {
+                    info!("{}", message.replace('\n', " | "));
+                }
+                messages.push((type_notification, message));
+            }
+            if let (true, Some(sens)) = (generale_a_notifier, generale) {
+                let paires: Vec<String> = alertes
+                    .paires
+                    .iter()
+                    .filter(|(_, p)| p.en_alerte(sens, recence))
+                    .map(|(s, _)| s.clone())
+                    .collect();
+                let message = message_generale(sens, &paires, &horodatage);
+                if !rejeu {
+                    info!("{}", message.replace('\n', " | "));
+                }
+                messages.push((TypeNotification::VigilanceGenerale, message));
+            }
+
+            if let Some(rapport) = &self.rapport {
+                rapport
+                    .lock()
+                    .await
+                    .paires
+                    .entry(symbole.clone())
+                    .or_default()
+                    .push(PointRapport {
+                        instant: bougie.instant_ouverture,
+                        cloture: bougie.cloture,
+                        niveau: niveau.niveau,
+                        direction: niveau.direction,
+                        generale,
+                        nouveau: a_notifier,
+                    });
+            }
+        }
+
+        // Notifications : temps réel uniquement (le notificateur est absent sinon).
+        if !rejeu && let Some(notificateur) = &self.notificateur {
+            for (type_notification, message) in messages {
+                if let Err(erreur) = notificateur.notifier(type_notification, message).await {
+                    error!("Impossible d'envoyer l'alerte Telegram : {erreur}");
                 }
             }
         }
+
+        let infos = self.infos_signal(&symbole, nouvelle_alerte).await;
+        let signal = construire_signal(serie, &bougie, &analyse, infos, self.generation, rejeu);
+        self.tx_ui.send(signal).await.ok()?;
+        Some(nouvelle_alerte)
     }
+}
+
+/// Niveau, famille et sources d'une paire, joints à son signal.
+struct InfosSignal {
+    niveau: NiveauPaire,
+    tendance_confirmee: Option<DirectionAlerte>,
+    generale: Option<DirectionAlerte>,
+    famille: TypePaire,
+    synthetique: bool,
+    sources: Vec<String>,
+    nouvelle_alerte: bool,
+}
+
+/// Horodatage affiché d'une bougie : heure d'ouverture en rejeu, heure courante en direct.
+fn horodatage(bougie: &Bougie, rejeu: bool) -> String {
+    if rejeu {
+        bougie
+            .instant_ouverture
+            .with_timezone(&Local)
+            .format("%d/%m/%Y %H:%M:%S")
+    } else {
+        Local::now().format("%d/%m/%Y %H:%M:%S")
+    }
+    .to_string()
+}
+
+/// Construit le signal visuel d'une bougie analysée.
+///
+/// Entrées : série analysée, bougie, analyse, niveau et informations de la paire, génération
+/// de session et mode rejeu.
+/// Sortie : signal prêt à être envoyé à l'IHM.
+fn construire_signal(
+    serie: &[Bougie],
+    bougie: &Bougie,
+    analyse: &AnalyseBougie,
+    infos: InfosSignal,
+    generation: u64,
+    rejeu: bool,
+) -> SignalVisuel {
+    if !rejeu && bougie.cloturee {
+        info!(
+            "📊 ANALYSE | {} | {} | Score: {}/100 | Prix: {:.8} | ADX: {:.1} | RSI: {}",
+            bougie.symbole,
+            infos.niveau.niveau.libelle(infos.niveau.direction),
+            analyse.score,
+            bougie.cloture,
+            analyse.adx.map_or(0.0, |m| m.adx),
+            analyse.rsi.map_or("–".to_string(), |r| format!("{r:.1}"))
+        );
+    }
+    SignalVisuel {
+        generation,
+        symbole: bougie.symbole.to_uppercase(),
+        prix: bougie.cloture,
+        prix_precedent: serie
+            .len()
+            .checked_sub(2)
+            .map_or(bougie.cloture, |i| serie[i].cloture),
+        score: analyse.score,
+        adx: analyse.adx.map_or(0.0, |m| m.adx),
+        adx_valide: analyse.adx_valide,
+        ratio_volume: analyse.ratio_volume,
+        volume_valide: analyse.volume_valide,
+        tendance: analyse.tendance,
+        est_alerte: analyse.est_alerte,
+        unite: bougie.unite_temps.clone(),
+        horodatage: horodatage(bougie, rejeu),
+        niveau: infos.niveau.niveau,
+        direction_alerte: infos.niveau.direction,
+        tendance_confirmee: infos.tendance_confirmee,
+        vigilance_generale: infos.generale,
+        rsi: analyse.rsi,
+        di_plus: analyse.adx.map(|m| m.di_plus),
+        di_moins: analyse.adx.map(|m| m.di_moins),
+        adx_en_hausse: analyse.adx.is_some_and(|m| m.adx_en_hausse),
+        type_paire: infos.famille,
+        synthetique: infos.synthetique,
+        sources: infos.sources,
+        signaux_detection: analyse.signaux.clone(),
+        nouvelle_alerte: infos.nouvelle_alerte,
+    }
+}
+
+/// Télécharge sur Binance le préchauffage et la plage d'une paire (bougies clôturées).
+///
+/// Entrées : symbole, période, bornes en millisecondes et délai entre requêtes.
+/// Sortie : `(préchauffage, plage)`, ou erreur de téléchargement.
+async fn telecharger_periode_binance(
+    symbole: &str,
+    unite: &str,
+    debut_ms: i64,
+    fin_ms: i64,
+    delai: Option<Duration>,
+) -> Result<(Vec<Bougie>, Vec<Bougie>), String> {
+    let mut prechauffage = telecharger_bougies_periode(
+        symbole,
+        unite,
+        None,
+        Some(debut_ms - 1),
+        BOUGIES_PRECHAUFFAGE,
+        delai,
+    )
+    .await
+    .map_err(|e| format!("Préchauffage impossible pour {symbole} : {e}"))?;
+    prechauffage.retain(|b| b.cloturee);
+    let mut plage = telecharger_plage_bougies(symbole, unite, debut_ms, fin_ms, delai)
+        .await
+        .map_err(|e| format!("Téléchargement impossible pour {symbole} : {e}"))?;
+    plage.retain(|b| b.cloturee);
+    Ok((prechauffage, plage))
 }
 
 /// Vérifie les symboles demandés et retire les autres bougies du fichier chargé.
@@ -1380,129 +1833,6 @@ fn plage_en_millisecondes(debut: &str, fin: &str) -> Result<(i64, i64), String> 
     };
     let lendemain = fin.succ_opt().ok_or("Date hors limites")?;
     Ok((minuit(debut)?, minuit(lendemain)? - 1))
-}
-
-/// Calcule les indicateurs, la tendance, le score et le signal visuel d'une bougie.
-///
-/// Entrées : historique, bougie évaluée, stratégie, génération de session et mode rejeu.
-/// Sortie : signal prêt à être envoyé à l'IHM.
-fn construire_signal(
-    historique: &[Bougie],
-    bougie: &Bougie,
-    strategie: &ConfigurationStrategie,
-    generation: u64,
-    rejeu: bool,
-) -> SignalVisuel {
-    let volumes: Vec<f64> = historique.iter().map(|b| b.volume).collect();
-    let periode_volume = strategie.volume.periode_moyenne_mobile as usize;
-
-    let valeur_adx = calculer_adx(historique, strategie.adx.periode as usize).unwrap_or(0.0);
-    let (volume_valide, ratio_vol) = valider_cassure_volume(
-        bougie.volume,
-        &volumes,
-        periode_volume,
-        strategie.volume.multiplicateur,
-    );
-
-    let tendance = calculer_tendance(historique, bougie, strategie);
-    let adx_valide = valeur_adx >= strategie.adx.seuil_minimal;
-    let analyse = AnalyseTechnique {
-        tendance,
-        valeur_adx,
-        adx_valide,
-        moyenne_volume: calculer_sma(&volumes, periode_volume).unwrap_or(0.0),
-        volume_valide,
-    };
-    let score_min = strategie.score_min_alerte.min(100) as u8;
-    let (score, est_une_alerte) = calculer_score(&analyse, score_min);
-
-    if !rejeu {
-        if est_une_alerte {
-            info!(
-                "🚨 ALERTE {:?} | Symbole: {} | Score: {}/100 | Prix: {:.2} | ADX: {:.1} | Vol Ratio: {:.2}x",
-                tendance, bougie.symbole, score, bougie.cloture, valeur_adx, ratio_vol
-            );
-        } else {
-            info!(
-                "📊 ANALYSE | Symbole: {} | Score: {}/100 | Prix: {:.2} | ADX: {:.1} | Vol: {}",
-                bougie.symbole, score, bougie.cloture, valeur_adx, volume_valide
-            );
-        }
-    }
-
-    // En test, l'horodatage est celui de la bougie rejouée ; en direct, l'heure courante.
-    let horodatage = if rejeu {
-        bougie
-            .instant_ouverture
-            .with_timezone(&Local)
-            .format("%d/%m/%Y %H:%M:%S")
-    } else {
-        Local::now().format("%d/%m/%Y %H:%M:%S")
-    }
-    .to_string();
-
-    SignalVisuel {
-        generation,
-        symbole: bougie.symbole.to_uppercase(),
-        prix: bougie.cloture,
-        prix_precedent: historique
-            .len()
-            .checked_sub(2)
-            .map_or(bougie.cloture, |i| historique[i].cloture),
-        score,
-        adx: valeur_adx,
-        adx_valide,
-        ratio_volume: ratio_vol,
-        volume_valide,
-        tendance,
-        est_alerte: est_une_alerte,
-        unite: bougie.unite_temps.clone(),
-        horodatage,
-    }
-}
-
-fn calculer_tendance(
-    historique: &[Bougie],
-    bougie: &Bougie,
-    strategie: &ConfigurationStrategie,
-) -> Tendance {
-    let prix: Vec<f64> = historique.iter().map(|b| b.cloture).collect();
-    let dernier_ema = calculer_ema(&prix, strategie.filtre_macro.periode_ema as usize)
-        .and_then(|emas| emas.last().copied());
-    // Avec Supertrend activé, il doit confirmer le sens donné par l'EMA ; sans donnée, pas de tendance.
-    let supertrend = if strategie.filtre_macro.utiliser_supertrend {
-        supertrend_haussier(
-            historique,
-            strategie.filtre_macro.periode_supertrend as usize,
-            strategie.filtre_macro.multiplicateur_supertrend,
-        )
-    } else {
-        None
-    };
-    let confirme = |haussier: bool| {
-        !strategie.filtre_macro.utiliser_supertrend || supertrend == Some(haussier)
-    };
-    match dernier_ema {
-        Some(ema) if bougie.cloture > ema && confirme(true) => Tendance::Haussiere,
-        Some(ema) if bougie.cloture < ema && confirme(false) => Tendance::Baissiere,
-        _ => Tendance::Neutre,
-    }
-}
-
-fn detecter_retournement(
-    dernieres_tendances: &mut HashMap<String, Tendance>,
-    symbole: &str,
-    courante: Tendance,
-) -> Option<&'static str> {
-    if courante == Tendance::Neutre {
-        return None;
-    }
-    let precedente = dernieres_tendances.insert(symbole.to_uppercase(), courante);
-    match (precedente, courante) {
-        (Some(Tendance::Haussiere), Tendance::Baissiere) => Some("baisse 📉"),
-        (Some(Tendance::Baissiere), Tendance::Haussiere) => Some("hausse 📈"),
-        _ => None,
-    }
 }
 
 fn libelle_mode(mode: ModeExecution) -> &'static str {
@@ -1578,34 +1908,5 @@ mod tests {
         .unwrap_err();
 
         assert!(erreur.contains("SOLEUR"));
-    }
-
-    #[test]
-    fn detecte_les_retournements_independamment_par_symbole() {
-        let mut tendances = HashMap::new();
-        assert_eq!(
-            detecter_retournement(&mut tendances, "BTCEUR", Tendance::Haussiere),
-            None
-        );
-        assert_eq!(
-            detecter_retournement(&mut tendances, "ETHEUR", Tendance::Baissiere),
-            None
-        );
-        assert_eq!(
-            detecter_retournement(&mut tendances, "BTCEUR", Tendance::Haussiere),
-            None
-        );
-        assert_eq!(
-            detecter_retournement(&mut tendances, "ETHEUR", Tendance::Neutre),
-            None
-        );
-        assert_eq!(
-            detecter_retournement(&mut tendances, "ETHEUR", Tendance::Haussiere),
-            Some("hausse 📈")
-        );
-        assert_eq!(
-            detecter_retournement(&mut tendances, "BTCEUR", Tendance::Baissiere),
-            Some("baisse 📉")
-        );
     }
 }

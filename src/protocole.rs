@@ -221,7 +221,16 @@ mod tests {
             est_alerte: true,
             unite: "1h".to_string(),
             horodatage: "2026-01-01 10:00".to_string(),
+            ..SignalVisuel::default()
         }
+    }
+
+    #[test]
+    fn un_signal_d_un_ancien_moteur_reste_lisible() {
+        let json = r#"{"generation":1,"symbole":"BTCEUR","prix":1.0,"prix_precedent":1.0,"score":40,"adx":10.0,"adx_valide":false,"ratio_volume":1.0,"volume_valide":false,"tendance":"Haussiere","est_alerte":false,"unite":"1d","horodatage":"x"}"#;
+        let signal: SignalVisuel = serde_json::from_str(json).unwrap();
+        assert_eq!(signal.niveau, crate::core::niveaux::NiveauAlerte::Calme);
+        assert!(signal.signaux_detection.is_empty());
     }
 
     fn aller_retour<T: Serialize + for<'de> Deserialize<'de>>(valeur: &T) -> T {

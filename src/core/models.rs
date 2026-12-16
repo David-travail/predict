@@ -15,10 +15,11 @@ pub struct Bougie {
 }
 
 /// Sens de la tendance de fond.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Tendance {
     Haussiere,
     Baissiere,
+    #[default]
     Neutre,
 }
 
@@ -78,6 +79,30 @@ impl DirectionAlerte {
             Tendance::Haussiere => Some(DirectionAlerte::Hausse),
             Tendance::Baissiere => Some(DirectionAlerte::Baisse),
             Tendance::Neutre => None,
+        }
+    }
+}
+
+/// Famille d'une paire, qui donne le sens de ses alertes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TypePaire {
+    /// Prix en euros : le marché baisse-t-il en valeur absolue ?
+    #[default]
+    Exposition,
+    /// Altcoin / BTC : l'altcoin fait-il mieux ou moins bien que le BTC ?
+    Rotation,
+    /// Or tokenisé (PAXG) : l'or fait-il mieux que le BTC ?
+    Refuge,
+}
+
+impl TypePaire {
+    /// Libellé de la famille, pour l'IHM et les messages.
+    pub fn libelle(self) -> &'static str {
+        match self {
+            TypePaire::Exposition => "Exposition (en euros)",
+            TypePaire::Rotation => "Rotation (altcoins / BTC)",
+            TypePaire::Refuge => "Refuge or",
         }
     }
 }

@@ -21,7 +21,14 @@ pub enum TypeNotification {
     Demarrage,
     Arret,
     PresenceIhm,
+    /// 🔴 Retournement à la baisse confirmé.
     Retournement,
+    /// ⚠️ Vigilance à la baisse sur une paire.
+    Vigilance,
+    /// 🟠 Vigilance générale (marché entier).
+    VigilanceGenerale,
+    /// 🔵 Reprise : vigilance ou retournement à la hausse.
+    Reprise,
 }
 
 impl ChoixNotifications {
@@ -32,6 +39,9 @@ impl ChoixNotifications {
             TypeNotification::Arret => self.arret,
             TypeNotification::PresenceIhm => self.presence_ihm,
             TypeNotification::Retournement => self.retournements,
+            TypeNotification::Vigilance => self.vigilance,
+            TypeNotification::VigilanceGenerale => self.vigilance_generale,
+            TypeNotification::Reprise => self.reprise,
         }
     }
 }

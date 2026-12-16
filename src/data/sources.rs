@@ -25,6 +25,51 @@ impl Fournisseur {
     }
 }
 
+/// Plateformes attendues et nombre minimal de sources concordantes, par paire.
+///
+/// Par défaut, une paire attend toutes les plateformes choisies et au moins deux d'entre elles
+/// (une seule si une seule est choisie). Une paire peut être restreinte à certaines plateformes
+/// (ex. PAXGEUR, cotée seulement sur Kraken) avec son propre minimum.
+#[derive(Debug, Clone)]
+pub struct ExigencesSources {
+    defaut: (HashSet<Fournisseur>, usize),
+    par_symbole: HashMap<String, (HashSet<Fournisseur>, usize)>,
+}
+
+impl ExigencesSources {
+    /// Exigences identiques pour toutes les paires.
+    ///
+    /// Entrée : plateformes choisies.
+    /// Sortie : toutes attendues, au moins deux sources (une si une seule plateforme).
+    pub fn uniformes(fournisseurs: &[Fournisseur]) -> Self {
+        let attendus: HashSet<Fournisseur> = fournisseurs.iter().copied().collect();
+        let minimum = attendus.len().min(2);
+        Self {
+            defaut: (attendus, minimum),
+            par_symbole: HashMap::new(),
+        }
+    }
+
+    /// Fixe les plateformes et le minimum de sources d'une paire.
+    ///
+    /// Entrées : symbole, plateformes attendues pour lui et minimum (borné à leur nombre, ≥ 1).
+    pub fn definir(&mut self, symbole: &str, fournisseurs: &[Fournisseur], minimum: usize) {
+        let attendus: HashSet<Fournisseur> = fournisseurs.iter().copied().collect();
+        let minimum = minimum.clamp(1, attendus.len().max(1));
+        self.par_symbole
+            .insert(symbole.to_uppercase(), (attendus, minimum));
+    }
+
+    /// Plateformes attendues et minimum de sources d'une paire.
+    pub fn pour(&self, symbole: &str) -> (&HashSet<Fournisseur>, usize) {
+        let (attendus, minimum) = self
+            .par_symbole
+            .get(&symbole.to_uppercase())
+            .unwrap_or(&self.defaut);
+        (attendus, *minimum)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BougieSourcee {
     pub fournisseur: Fournisseur,
@@ -33,7 +78,7 @@ pub struct BougieSourcee {
 
 #[derive(Debug, Clone)]
 pub struct Agregateur {
-    fournisseurs_attendus: HashSet<Fournisseur>,
+    exigences: ExigencesSources,
     delai_attente: Duration,
     bougies: BTreeMap<(String, String, i64), GroupeBougies>,
 }
@@ -51,9 +96,9 @@ impl Agregateur {
     ///
     /// Entrées : liste des fournisseurs à agréger et délai maximal d'attente.
     /// Sortie : agrégateur vide prêt à recevoir des bougies.
-    pub fn nouveau(fournisseurs: &[Fournisseur], delai_attente: Duration) -> Self {
+    pub fn nouveau(exigences: ExigencesSources, delai_attente: Duration) -> Self {
         Self {
-            fournisseurs_attendus: fournisseurs.iter().copied().collect(),
+            exigences,
             delai_attente,
             bougies: BTreeMap::new(),
         }
@@ -65,7 +110,9 @@ impl Agregateur {
     /// Sortie : bougie agrégée lorsqu'assez de sources sont disponibles, sinon `None`.
     pub fn recevoir(&mut self, bougie_sourcee: BougieSourcee) -> Option<Bougie> {
         if !self
-            .fournisseurs_attendus
+            .exigences
+            .pour(&bougie_sourcee.bougie.symbole)
+            .0
             .contains(&bougie_sourcee.fournisseur)
         {
             return None;
@@ -96,9 +143,8 @@ impl Agregateur {
             .par_fournisseur
             .insert(bougie_sourcee.fournisseur, bougie);
 
-        let sources_minimales = self.fournisseurs_attendus.len().min(2);
-        let toutes_recues = self
-            .fournisseurs_attendus
+        let (attendus, sources_minimales) = self.exigences.pour(&cle.0);
+        let toutes_recues = attendus
             .iter()
             .all(|fournisseur| courante.par_fournisseur.contains_key(fournisseur));
         if courante.par_fournisseur.len() < sources_minimales
@@ -123,9 +169,9 @@ impl Agregateur {
     ///
     /// Sortie : bougies agrégées nouvellement disponibles.
     pub fn emettre_expirees(&mut self) -> Vec<Bougie> {
-        let sources_minimales = self.fournisseurs_attendus.len().min(2);
         let mut resultats = Vec::new();
-        for groupe in self.bougies.values_mut() {
+        for ((symbole, _, _), groupe) in self.bougies.iter_mut() {
+            let sources_minimales = self.exigences.pour(symbole).1;
             if groupe.emis
                 || groupe.par_fournisseur.len() < sources_minimales
                 || groupe.premiere_reception.elapsed() < self.delai_attente
@@ -161,14 +207,14 @@ impl Agregateur {
 /// Sortie : bougies agrégées disposant du nombre minimal de sources.
 pub fn agreger_historique(
     bougies: Vec<BougieSourcee>,
-    fournisseurs: &[Fournisseur],
+    exigences: &ExigencesSources,
 ) -> Vec<Bougie> {
-    let attendus: HashSet<Fournisseur> = fournisseurs.iter().copied().collect();
-    let sources_minimales = attendus.len().min(2);
     let mut groupes: BTreeMap<(String, String, i64), HashMap<Fournisseur, Bougie>> =
         BTreeMap::new();
 
-    for sourcee in bougies.into_iter().filter(|b| b.bougie.cloturee) {
+    for sourcee in bougies.into_iter().filter(|b| {
+        b.bougie.cloturee && exigences.pour(&b.bougie.symbole).0.contains(&b.fournisseur)
+    }) {
         let bougie = sourcee.bougie;
         let cle = (
             bougie.symbole.to_uppercase(),
@@ -182,9 +228,9 @@ pub fn agreger_historique(
     }
 
     groupes
-        .into_values()
-        .filter_map(|groupe| {
-            (groupe.len() >= sources_minimales)
+        .into_iter()
+        .filter_map(|((symbole, _, _), groupe)| {
+            (groupe.len() >= exigences.pour(&symbole).1)
                 .then(|| agreger(&groupe))
                 .flatten()
         })
@@ -261,7 +307,7 @@ mod tests {
     #[test]
     fn agrege_ohlc_par_moyenne_et_volume_par_somme() {
         let fournisseurs = [Fournisseur::Binance, Fournisseur::Kraken];
-        let mut agregateur = Agregateur::nouveau(&fournisseurs, Duration::from_secs(5));
+        let mut agregateur = Agregateur::nouveau(ExigencesSources::uniformes(&fournisseurs), Duration::from_secs(5));
 
         assert!(
             agregateur
@@ -288,7 +334,7 @@ mod tests {
                 bougie(Fournisseur::Binance, 1_700_000_000_000, 100.0),
                 bougie(Fournisseur::Kraken, 1_700_000_000_001, 120.0),
             ],
-            &fournisseurs,
+            &ExigencesSources::uniformes(&fournisseurs),
         );
         assert!(resultat.is_empty());
     }
@@ -300,7 +346,7 @@ mod tests {
             Fournisseur::Kraken,
             Fournisseur::Coinbase,
         ];
-        let mut agregateur = Agregateur::nouveau(&fournisseurs, Duration::from_millis(30));
+        let mut agregateur = Agregateur::nouveau(ExigencesSources::uniformes(&fournisseurs), Duration::from_millis(30));
         let ouverture = 1_700_000_000_000;
 
         assert!(
@@ -317,5 +363,38 @@ mod tests {
         let resultat = agregateur.emettre_expirees().pop().unwrap();
         assert_eq!(resultat.ouverture, 110.0);
         assert_eq!(resultat.volume, 220.0);
+    }
+
+    #[test]
+    fn une_paire_a_source_unique_est_agregee_seule() {
+        let fournisseurs = [Fournisseur::Binance, Fournisseur::Kraken];
+        let mut exigences = ExigencesSources::uniformes(&fournisseurs);
+        exigences.definir("BTCEUR", &[Fournisseur::Kraken], 1);
+        let mut agregateur = Agregateur::nouveau(exigences.clone(), Duration::from_secs(5));
+        let ouverture = 1_700_000_000_000;
+        // Une bougie Binance de cette paire est ignorée ; celle de Kraken suffit.
+        assert!(agregateur.recevoir(bougie(Fournisseur::Binance, ouverture, 100.0)).is_none());
+        let agregee = agregateur
+            .recevoir(bougie(Fournisseur::Kraken, ouverture, 120.0))
+            .unwrap();
+        assert_eq!(agregee.cloture, 122.0);
+
+        let historique = agreger_historique(
+            vec![
+                bougie(Fournisseur::Kraken, ouverture, 120.0),
+                bougie(Fournisseur::Binance, ouverture + 3_600_000, 100.0),
+            ],
+            &exigences,
+        );
+        assert_eq!(historique.len(), 1);
+        assert_eq!(historique[0].cloture, 122.0);
+    }
+
+    #[test]
+    fn le_minimum_est_borne_par_les_plateformes_attendues() {
+        let mut exigences = ExigencesSources::uniformes(&[Fournisseur::Binance, Fournisseur::Kraken]);
+        exigences.definir("PAXGEUR", &[Fournisseur::Kraken], 2);
+        assert_eq!(exigences.pour("paxgeur").1, 1);
+        assert_eq!(exigences.pour("BTCEUR").1, 2);
     }
 }

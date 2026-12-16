@@ -1,5 +1,6 @@
 //! Parsing et validation de la configuration de l'application à partir de `config.toml`.
 
+use crate::core::modeles::TypePaire;
 use crate::data::sources::Fournisseur;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -26,6 +27,9 @@ pub struct ConfigurationApplication {
     pub journaux: ConfigurationJournaux,
     #[serde(rename = "ui", default)]
     pub ihm: ConfigurationIhm,
+    /// Réglages communs à toutes les paires pour les niveaux d'alerte (`[alertes]`).
+    #[serde(default)]
+    pub alertes: ConfigurationAlertes,
     /// Blocs de paires (`[groups.<nom>]`), chacun avec son paramétrage optionnel.
     #[serde(rename = "groups", default)]
     pub groupes: BTreeMap<String, ConfigurationGroupe>,
@@ -60,9 +64,18 @@ pub struct ChoixNotifications {
     /// Connexion et déconnexion des IHM (mode `--serve`).
     #[serde(rename = "ui_connection")]
     pub presence_ihm: bool,
-    /// Retournements de tendance en temps réel.
+    /// 🔴 Retournement à la baisse confirmé, en temps réel.
     #[serde(rename = "trend_reversal")]
     pub retournements: bool,
+    /// ⚠️ Vigilance : retournement probable à la baisse sur une paire.
+    #[serde(rename = "trend_warning")]
+    pub vigilance: bool,
+    /// 🟠 Vigilance générale : le marché entier bascule.
+    #[serde(rename = "trend_warning_global")]
+    pub vigilance_generale: bool,
+    /// 🔵 Reprise : vigilance ou retournement à la hausse.
+    #[serde(rename = "trend_recovery")]
+    pub reprise: bool,
 }
 
 impl Default for ChoixNotifications {
@@ -72,6 +85,9 @@ impl Default for ChoixNotifications {
             arret: true,
             presence_ihm: true,
             retournements: true,
+            vigilance: true,
+            vigilance_generale: true,
+            reprise: true,
         }
     }
 }
@@ -116,6 +132,9 @@ impl ChoixNotifications {
             ("engine_stop", self.arret),
             ("ui_connection", self.presence_ihm),
             ("trend_reversal", self.retournements),
+            ("trend_warning", self.vigilance),
+            ("trend_warning_global", self.vigilance_generale),
+            ("trend_recovery", self.reprise),
         ] {
             // Remplace la valeur en gardant le commentaire éventuel de la ligne.
             match notifications.get_mut(cle).and_then(toml_edit::Item::as_value_mut) {
@@ -185,11 +204,183 @@ impl Default for ConfigurationSources {
     }
 }
 
-/// Liste des paires/symboles à surveiller (section `[pairs]`).
+/// Paires surveillées (section `[pairs]`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigurationPaires {
+    /// Paires réelles, lues sur les plateformes.
     #[serde(rename = "symbols")]
     pub symboles: Vec<String>,
+    /// Famille de chaque paire réelle (`[pairs.types]`) ; absente : exposition.
+    #[serde(default)]
+    pub types: BTreeMap<String, TypePaire>,
+    /// Plateformes à interroger pour une paire (`[pairs.sources]`) ; absente : toutes.
+    #[serde(default)]
+    pub sources: BTreeMap<String, Vec<Fournisseur>>,
+    /// Nombre minimal de sources concordantes pour une paire (`[pairs.sources_min]`) ;
+    /// absent : 2 (ou 1 si une seule plateforme la fournit).
+    #[serde(default)]
+    pub sources_min: BTreeMap<String, usize>,
+    /// Paires calculées dans le moteur à partir de deux paires réelles
+    /// (`[pairs.synthetiques.<SYMBOLE>]`).
+    #[serde(default)]
+    pub synthetiques: BTreeMap<String, PaireSynthetique>,
+}
+
+/// Paire calculée : clôture = clôture du numérateur ÷ clôture du dénominateur.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaireSynthetique {
+    pub numerateur: String,
+    pub denominateur: String,
+    #[serde(rename = "type", default = "type_rotation")]
+    pub type_paire: TypePaire,
+}
+
+fn type_rotation() -> TypePaire {
+    TypePaire::Rotation
+}
+
+/// Nombre minimal de sources par défaut d'une paire.
+pub const SOURCES_MIN_DEFAUT: usize = 2;
+
+impl ConfigurationPaires {
+    /// Famille d'une paire, réelle ou calculée.
+    ///
+    /// Entrée : symbole.
+    /// Sortie : famille configurée, sinon exposition.
+    pub fn type_de(&self, symbole: &str) -> TypePaire {
+        let symbole = symbole.to_uppercase();
+        self.synthetiques
+            .get(&symbole)
+            .map(|s| s.type_paire)
+            .or_else(|| self.types.get(&symbole).copied())
+            .unwrap_or_default()
+    }
+
+    /// Indique si une paire est calculée dans le moteur.
+    pub fn est_synthetique(&self, symbole: &str) -> bool {
+        self.synthetiques.contains_key(&symbole.to_uppercase())
+    }
+
+    /// Toutes les paires analysées : réelles puis calculées.
+    pub fn toutes(&self) -> Vec<String> {
+        self.symboles
+            .iter()
+            .map(|s| s.to_uppercase())
+            .chain(self.synthetiques.keys().cloned())
+            .collect()
+    }
+
+    /// Plateformes à utiliser pour une paire réelle parmi celles choisies.
+    ///
+    /// Entrées : symbole et plateformes choisies (IHM ou `[data_sources]`).
+    /// Sortie : intersection, dans l'ordre des plateformes choisies.
+    pub fn fournisseurs_de(&self, symbole: &str, choisis: &[Fournisseur]) -> Vec<Fournisseur> {
+        match self.sources.get(&symbole.to_uppercase()) {
+            Some(autorises) => choisis.iter().copied().filter(|f| autorises.contains(f)).collect(),
+            None => choisis.to_vec(),
+        }
+    }
+
+    /// Nombre minimal de sources concordantes d'une paire.
+    pub fn sources_min_de(&self, symbole: &str) -> usize {
+        self.sources_min
+            .get(&symbole.to_uppercase())
+            .copied()
+            .unwrap_or(SOURCES_MIN_DEFAUT)
+    }
+
+    /// Normalise les symboles en majuscules (clés des tables comprises).
+    fn normaliser(&mut self) {
+        for s in &mut self.symboles {
+            *s = s.trim().to_uppercase();
+        }
+        fn maj<V>(table: &mut BTreeMap<String, V>) {
+            let anciennes = std::mem::take(table);
+            *table = anciennes
+                .into_iter()
+                .map(|(k, v)| (k.trim().to_uppercase(), v))
+                .collect();
+        }
+        maj(&mut self.types);
+        maj(&mut self.sources);
+        maj(&mut self.sources_min);
+        maj(&mut self.synthetiques);
+        for synthetique in self.synthetiques.values_mut() {
+            synthetique.numerateur = synthetique.numerateur.trim().to_uppercase();
+            synthetique.denominateur = synthetique.denominateur.trim().to_uppercase();
+        }
+    }
+
+    /// Vérifie la cohérence des paires.
+    fn valider(&self) -> Result<(), Box<dyn Error>> {
+        if self.symboles.is_empty() {
+            return Err("La liste 'pairs.symbols' ne peut pas être vide".into());
+        }
+        let reelles: std::collections::HashSet<&String> = self.symboles.iter().collect();
+        for (symbole, synthetique) in &self.synthetiques {
+            if reelles.contains(symbole) {
+                return Err(format!(
+                    "'pairs.synthetiques.{symbole}' : cette paire est déjà dans 'pairs.symbols' (paire réelle)"
+                )
+                .into());
+            }
+            for (role, composante) in [
+                ("numerateur", &synthetique.numerateur),
+                ("denominateur", &synthetique.denominateur),
+            ] {
+                if !reelles.contains(composante) {
+                    return Err(format!(
+                        "'pairs.synthetiques.{symbole}.{role}' = « {composante} » : cette paire n'est pas surveillée (absente de 'pairs.symbols')"
+                    )
+                    .into());
+                }
+            }
+            if synthetique.numerateur == synthetique.denominateur {
+                return Err(format!(
+                    "'pairs.synthetiques.{symbole}' : numérateur et dénominateur identiques"
+                )
+                .into());
+            }
+        }
+        for (table, cles) in [
+            ("types", self.types.keys().collect::<Vec<_>>()),
+            ("sources", self.sources.keys().collect()),
+            ("sources_min", self.sources_min.keys().collect()),
+        ] {
+            if let Some(inconnue) = cles.into_iter().find(|k| !reelles.contains(k)) {
+                return Err(format!(
+                    "'pairs.{table}.{inconnue}' : paire absente de 'pairs.symbols'"
+                )
+                .into());
+            }
+        }
+        for (symbole, sources) in &self.sources {
+            if sources.is_empty() {
+                return Err(format!("'pairs.sources.{symbole}' ne peut pas être vide").into());
+            }
+        }
+        for (symbole, minimum) in &self.sources_min {
+            if !(1..=3).contains(minimum) {
+                return Err(format!("'pairs.sources_min.{symbole}' doit être compris entre 1 et 3").into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Réglages communs des niveaux d'alerte (section `[alertes]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigurationAlertes {
+    /// Nombre de paires d'exposition en vigilance dans le même sens qui déclenche la
+    /// vigilance générale.
+    pub min_paires_diffusion: usize,
+}
+
+impl Default for ConfigurationAlertes {
+    fn default() -> Self {
+        Self { min_paires_diffusion: 3 }
+    }
 }
 
 /// Configuration des timeframes (section `[timeframes]`).
@@ -211,6 +402,75 @@ pub struct ConfigurationStrategie {
     /// Période des bougies (ex. `1h`) propre à ce paramétrage.
     #[serde(rename = "timeframe", default = "unite_temps_defaut")]
     pub unite_temps: String,
+    /// Indicateurs de détection précoce et niveaux d'alerte (`[strategy.detection]`).
+    #[serde(default)]
+    pub detection: ConfigurationDetection,
+}
+
+/// Critère ADX exigé pour confirmer un retournement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModeAdx {
+    /// ADX au-dessus du seuil (comportement historique).
+    #[default]
+    Seuil,
+    /// DI+ au-dessus de DI− pour une hausse (l'inverse pour une baisse).
+    Di,
+    /// ADX en hausse sur 3 bougies.
+    Pente,
+}
+
+impl ModeAdx {
+    pub const TOUS: [ModeAdx; 3] = [ModeAdx::Seuil, ModeAdx::Di, ModeAdx::Pente];
+
+    /// Libellé pour l'IHM.
+    pub fn libelle(self) -> &'static str {
+        match self {
+            ModeAdx::Seuil => "seuil",
+            ModeAdx::Di => "DI+/DI−",
+            ModeAdx::Pente => "pente",
+        }
+    }
+}
+
+/// Réglages des indicateurs de détection précoce (section `[strategy.detection]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigurationDetection {
+    /// Active les signaux précoces (sinon seuls les retournements confirmés sont signalés).
+    #[serde(rename = "signaux_precoces_actifs")]
+    pub actifs: bool,
+    #[serde(rename = "rsi_period")]
+    pub periode_rsi: u32,
+    /// Bougies de chaque côté d'un pivot (plus haut / plus bas local).
+    #[serde(rename = "pivot_fenetre")]
+    pub fenetre_pivot: u32,
+    /// Bougies de la fenêtre des extrêmes et période de l'ATR de l'écart extrême.
+    #[serde(rename = "ecart_periode")]
+    pub periode_ecart: u32,
+    #[serde(rename = "ecart_atr_mult")]
+    pub multiplicateur_ecart: f64,
+    /// Bougies pendant lesquelles une divergence ou un croisement DI reste valable.
+    #[serde(rename = "divergence_validite")]
+    pub validite: u32,
+    /// Signaux précoces concordants requis pour la vigilance.
+    pub min_signaux_precoces: u32,
+    pub adx_mode: ModeAdx,
+}
+
+impl Default for ConfigurationDetection {
+    fn default() -> Self {
+        Self {
+            actifs: true,
+            periode_rsi: 14,
+            fenetre_pivot: 5,
+            periode_ecart: 22,
+            multiplicateur_ecart: 3.0,
+            validite: 10,
+            min_signaux_precoces: 2,
+            adx_mode: ModeAdx::Seuil,
+        }
+    }
 }
 
 /// Fournit l'unité de temps utilisée par défaut lorsqu'elle n'est pas configurée.
@@ -292,14 +552,14 @@ impl ConfigurationApplication {
             )
         })?;
 
-        let configuration: ConfigurationApplication =
+        let mut configuration: ConfigurationApplication =
             toml::from_str(&contenu).map_err(|erreur| {
                 format!(
                     "Erreur de parsing TOML dans '{}': {erreur}",
                     chemin.display()
                 )
             })?;
-
+        configuration.paires.normaliser();
         configuration.valider()?;
 
         Ok(configuration)
@@ -310,7 +570,8 @@ impl ConfigurationApplication {
     /// Entrée : contenu TOML.
     /// Sortie : configuration validée ou erreur de parsing/validation.
     pub fn depuis_toml(contenu: &str) -> Result<Self, Box<dyn Error>> {
-        let configuration: ConfigurationApplication = toml::from_str(contenu)?;
+        let mut configuration: ConfigurationApplication = toml::from_str(contenu)?;
+        configuration.paires.normaliser();
         configuration.valider()?;
         Ok(configuration)
     }
@@ -365,8 +626,9 @@ impl ConfigurationApplication {
     /// Entrée : configuration courante.
     /// Sortie : `Ok(())` si les paires, fournisseurs, périodes et stratégies sont valides.
     pub fn valider(&self) -> Result<(), Box<dyn Error>> {
-        if self.paires.symboles.is_empty() {
-            return Err("La liste 'pairs.symbols' ne peut pas être vide".into());
+        self.paires.valider()?;
+        if self.alertes.min_paires_diffusion == 0 {
+            return Err("'alertes.min_paires_diffusion' doit être supérieur à 0".into());
         }
 
         if self.unites_temps.unite_execution.trim().is_empty() {
@@ -459,6 +721,21 @@ impl ConfigurationStrategie {
                 format!("'{chemin}.volume.multiplier' doit être strictement positif").into(),
             );
         }
+        let d = &self.detection;
+        for (cle, valeur, min, max) in [
+            ("rsi_period", d.periode_rsi, 2, 100),
+            ("pivot_fenetre", d.fenetre_pivot, 1, 50),
+            ("ecart_periode", d.periode_ecart, 2, 200),
+            ("divergence_validite", d.validite, 1, 200),
+            ("min_signaux_precoces", d.min_signaux_precoces, 1, NOMBRE_SIGNAUX_PRECOCES),
+        ] {
+            if !(min..=max).contains(&valeur) {
+                return Err(format!("'{chemin}.{cle}' doit être compris entre {min} et {max}").into());
+            }
+        }
+        if !(0.1..=20.0).contains(&d.multiplicateur_ecart) {
+            return Err(format!("'{chemin}.ecart_atr_mult' doit être compris entre 0,1 et 20").into());
+        }
         Ok(())
     }
 }
@@ -520,6 +797,47 @@ struct ReglageIndicateurs {
     adx_min_threshold: f64,
     volume_sma_period: u32,
     volume_multiplier: f64,
+    #[serde(default = "detection_defaut_actifs")]
+    signaux_precoces_actifs: bool,
+    #[serde(default = "detection_defaut_rsi")]
+    rsi_period: u32,
+    #[serde(default = "detection_defaut_pivot")]
+    pivot_fenetre: u32,
+    #[serde(default = "detection_defaut_ecart")]
+    ecart_periode: u32,
+    #[serde(default = "detection_defaut_ecart_mult")]
+    ecart_atr_mult: f64,
+    #[serde(default = "detection_defaut_validite")]
+    divergence_validite: u32,
+    #[serde(default = "detection_defaut_min_signaux")]
+    min_signaux_precoces: u32,
+    #[serde(default)]
+    adx_mode: ModeAdx,
+}
+
+/// Nombre de signaux de détection précoce (structure, écart, divergence, croisement DI).
+pub const NOMBRE_SIGNAUX_PRECOCES: u32 = 4;
+
+fn detection_defaut_actifs() -> bool {
+    ConfigurationDetection::default().actifs
+}
+fn detection_defaut_rsi() -> u32 {
+    ConfigurationDetection::default().periode_rsi
+}
+fn detection_defaut_pivot() -> u32 {
+    ConfigurationDetection::default().fenetre_pivot
+}
+fn detection_defaut_ecart() -> u32 {
+    ConfigurationDetection::default().periode_ecart
+}
+fn detection_defaut_ecart_mult() -> f64 {
+    ConfigurationDetection::default().multiplicateur_ecart
+}
+fn detection_defaut_validite() -> u32 {
+    ConfigurationDetection::default().validite
+}
+fn detection_defaut_min_signaux() -> u32 {
+    ConfigurationDetection::default().min_signaux_precoces
 }
 
 impl From<ConfigurationStrategie> for ReglageIndicateurs {
@@ -535,6 +853,14 @@ impl From<ConfigurationStrategie> for ReglageIndicateurs {
             adx_min_threshold: s.adx.seuil_minimal,
             volume_sma_period: s.volume.periode_moyenne_mobile,
             volume_multiplier: s.volume.multiplicateur,
+            signaux_precoces_actifs: s.detection.actifs,
+            rsi_period: s.detection.periode_rsi,
+            pivot_fenetre: s.detection.fenetre_pivot,
+            ecart_periode: s.detection.periode_ecart,
+            ecart_atr_mult: s.detection.multiplicateur_ecart,
+            divergence_validite: s.detection.validite,
+            min_signaux_precoces: s.detection.min_signaux_precoces,
+            adx_mode: s.detection.adx_mode,
         }
     }
 }
@@ -558,6 +884,16 @@ impl From<ReglageIndicateurs> for ConfigurationStrategie {
                 multiplicateur: r.volume_multiplier,
             },
             unite_temps: r.timeframe,
+            detection: ConfigurationDetection {
+                actifs: r.signaux_precoces_actifs,
+                periode_rsi: r.rsi_period,
+                fenetre_pivot: r.pivot_fenetre,
+                periode_ecart: r.ecart_periode,
+                multiplicateur_ecart: r.ecart_atr_mult,
+                validite: r.divergence_validite,
+                min_signaux_precoces: r.min_signaux_precoces,
+                adx_mode: r.adx_mode,
+            },
         }
     }
 }

@@ -2,3 +2,8 @@
 pub mod modeles;
 #[path = "scoring.rs"]
 pub mod scoring;
+pub mod detection;
+pub mod niveaux;
+pub mod messages;
+pub mod synthetiques;
+pub mod rapport;

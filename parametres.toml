@@ -14,6 +14,14 @@ adx_period = 14
 adx_min_threshold = 22.0
 volume_sma_period = 20
 volume_multiplier = 1.2
+signaux_precoces_actifs = true
+rsi_period = 14
+pivot_fenetre = 5
+ecart_periode = 22
+ecart_atr_mult = 3.0
+divergence_validite = 10
+min_signaux_precoces = 2
+adx_mode = "seuil"
 
 [paires.BTCEUR]
 timeframe = "1d"
@@ -26,6 +34,14 @@ adx_period = 14
 adx_min_threshold = 28.0
 volume_sma_period = 20
 volume_multiplier = 1.5
+signaux_precoces_actifs = true
+rsi_period = 14
+pivot_fenetre = 5
+ecart_periode = 22
+ecart_atr_mult = 3.0
+divergence_validite = 10
+min_signaux_precoces = 2
+adx_mode = "seuil"
 
 [paires.ETHEUR]
 timeframe = "1d"
@@ -38,6 +54,14 @@ adx_period = 14
 adx_min_threshold = 28.0
 volume_sma_period = 20
 volume_multiplier = 1.5
+signaux_precoces_actifs = true
+rsi_period = 14
+pivot_fenetre = 5
+ecart_periode = 22
+ecart_atr_mult = 3.0
+divergence_validite = 10
+min_signaux_precoces = 2
+adx_mode = "seuil"
 
 [paires.SOLEUR]
 timeframe = "1d"
@@ -50,6 +74,14 @@ adx_period = 14
 adx_min_threshold = 28.0
 volume_sma_period = 20
 volume_multiplier = 1.5
+signaux_precoces_actifs = true
+rsi_period = 14
+pivot_fenetre = 5
+ecart_periode = 22
+ecart_atr_mult = 3.0
+divergence_validite = 10
+min_signaux_precoces = 2
+adx_mode = "seuil"
 
 [paires.XRPEUR]
 timeframe = "1d"
@@ -62,3 +94,111 @@ adx_period = 14
 adx_min_threshold = 28.0
 volume_sma_period = 20
 volume_multiplier = 1.5
+signaux_precoces_actifs = true
+rsi_period = 14
+pivot_fenetre = 5
+ecart_periode = 22
+ecart_atr_mult = 3.0
+divergence_validite = 10
+min_signaux_precoces = 2
+adx_mode = "seuil"
+
+[paires.PAXGEUR]
+timeframe = "1d"
+min_score_alert = 85
+ema_period = 200
+use_supertrend = true
+supertrend_period = 10
+supertrend_multiplier = 3.5
+adx_period = 14
+adx_min_threshold = 28.0
+volume_sma_period = 20
+volume_multiplier = 1.5
+signaux_precoces_actifs = true
+rsi_period = 14
+pivot_fenetre = 5
+ecart_periode = 22
+ecart_atr_mult = 3.0
+divergence_validite = 10
+min_signaux_precoces = 2
+adx_mode = "seuil"
+
+[paires.ETHBTC]
+timeframe = "1d"
+min_score_alert = 85
+ema_period = 200
+use_supertrend = true
+supertrend_period = 10
+supertrend_multiplier = 3.5
+adx_period = 14
+adx_min_threshold = 28.0
+volume_sma_period = 20
+volume_multiplier = 1.5
+signaux_precoces_actifs = true
+rsi_period = 14
+pivot_fenetre = 5
+ecart_periode = 22
+ecart_atr_mult = 3.0
+divergence_validite = 10
+min_signaux_precoces = 2
+adx_mode = "seuil"
+
+[paires.SOLBTC]
+timeframe = "1d"
+min_score_alert = 85
+ema_period = 200
+use_supertrend = true
+supertrend_period = 10
+supertrend_multiplier = 3.5
+adx_period = 14
+adx_min_threshold = 28.0
+volume_sma_period = 20
+volume_multiplier = 1.5
+signaux_precoces_actifs = true
+rsi_period = 14
+pivot_fenetre = 5
+ecart_periode = 22
+ecart_atr_mult = 3.0
+divergence_validite = 10
+min_signaux_precoces = 2
+adx_mode = "seuil"
+
+[paires.XRPBTC]
+timeframe = "1d"
+min_score_alert = 85
+ema_period = 200
+use_supertrend = true
+supertrend_period = 10
+supertrend_multiplier = 3.5
+adx_period = 14
+adx_min_threshold = 28.0
+volume_sma_period = 20
+volume_multiplier = 1.5
+signaux_precoces_actifs = true
+rsi_period = 14
+pivot_fenetre = 5
+ecart_periode = 22
+ecart_atr_mult = 3.0
+divergence_validite = 10
+min_signaux_precoces = 2
+adx_mode = "seuil"
+
+[paires.PAXGBTC]
+timeframe = "1d"
+min_score_alert = 85
+ema_period = 200
+use_supertrend = true
+supertrend_period = 10
+supertrend_multiplier = 3.5
+adx_period = 14
+adx_min_threshold = 28.0
+volume_sma_period = 20
+volume_multiplier = 1.5
+signaux_precoces_actifs = true
+rsi_period = 14
+pivot_fenetre = 5
+ecart_periode = 22
+ecart_atr_mult = 3.0
+divergence_validite = 10
+min_signaux_precoces = 2
+adx_mode = "seuil"
