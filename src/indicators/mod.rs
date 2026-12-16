@@ -1,3 +1,5 @@
+#[path = "atr.rs"]
+pub mod atr;
 #[path = "adx.rs"]
 pub mod adx;
 #[path = "ema.rs"]
@@ -6,3 +8,13 @@ pub mod ema;
 pub mod supertrend;
 #[path = "volume.rs"]
 pub mod volume;
+#[path = "rsi.rs"]
+pub mod rsi;
+#[path = "pivots.rs"]
+pub mod pivots;
+#[path = "structure.rs"]
+pub mod structure;
+#[path = "ecart_extreme.rs"]
+pub mod ecart_extreme;
+#[path = "divergence.rs"]
+pub mod divergence;

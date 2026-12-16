@@ -1,4 +1,7 @@
+//! Supertrend : bandes d'ATR autour du milieu de bougie, qui basculent quand la clôture les franchit.
+
 use crate::core::modeles::Bougie;
+use crate::indicators::atr::serie_atr;
 
 /// Calcule le Supertrend (ATR de Wilder) et retourne `true` si la dernière bougie est en tendance haussière.
 /// Retourne `None` s'il y a moins de `periode + 1` bougies.
@@ -15,23 +18,13 @@ pub fn supertrend_haussier(
         return None;
     }
 
-    let vrai_intervalle = |i: usize| {
-        let b = &bougies[i];
-        let cloture_prec = bougies[i - 1].cloture;
-        (b.haut - b.bas)
-            .max((b.haut - cloture_prec).abs())
-            .max((b.bas - cloture_prec).abs())
-    };
-
-    let mut atr = (1..=periode).map(vrai_intervalle).sum::<f64>() / periode as f64;
+    let atr_serie = serie_atr(bougies, periode);
     let mut bande_haute = f64::MAX;
     let mut bande_basse = f64::MIN;
     let mut haussier = true;
 
     for i in periode..bougies.len() {
-        if i > periode {
-            atr = (atr * (periode as f64 - 1.0) + vrai_intervalle(i)) / periode as f64;
-        }
+        let atr = atr_serie[i]?;
         let b = &bougies[i];
         let milieu = (b.haut + b.bas) / 2.0;
         let haute = milieu + multiplicateur * atr;
