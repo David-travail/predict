@@ -102,18 +102,34 @@ Pour chaque paire, sur l'historique de bougies (préchauffage 200 bougies, plafo
    Alerte si score ≥ `min_score_alert` (80 → en pratique seul 100 déclenche).
 
 - Bougie **en cours** : analyse provisoire (non stockée), rafraîchie environ toutes les 2 s.
-- Bougie **clôturée** : ajoutée à l'historique, analyse officielle. En temps réel, un passage
-  hausse ↔ baisse par rapport à la dernière tendance non neutre de la paire déclenche une
-  notification Telegram « 🔄 Retournement de tendance ». Le neutre ne réinitialise pas la direction.
-- Pas de notification de retournement en simulation ni en rejeu.
-- Résultat : `SignalVisuel` (symbole, prix, prix précédent, score, ADX, ratio volume,
-  tendance, alerte, unité, horodatage, génération).
+- Bougie **clôturée** : ajoutée à l'historique, analyse officielle (`core/detection.rs`).
+- **Détection précoce** (branche `alertes-precoces`) : cassure de structure (pivots), écart
+  extrême (k × ATR depuis l'extrême de N bougies), divergence RSI, croisement DI. Réglages
+  `[strategy.detection]` : `signaux_precoces_actifs`, `rsi_period`, `pivot_fenetre`,
+  `ecart_periode`, `ecart_atr_mult`, `divergence_validite`, `min_signaux_precoces`,
+  `adx_mode` (`seuil` | `di` | `pente`).
+- **Niveaux** (`core/niveaux.rs`) par rapport au dernier sens confirmé : 🟢 calme, 👀 observation
+  (≥ 1 signal contraire), ⚠️ vigilance (≥ `min_signaux_precoces`), 🟠 vigilance générale
+  (≥ `[alertes] min_paires_diffusion` paires d'exposition, ou toutes les paires de rotation en
+  baisse), 🔴 retournement confirmé (EMA + Supertrend + ADX + volume). 🔵 = reprise à la hausse.
+  Réarmement après 3 bougies. Messages par famille dans `core/messages.rs`.
+- **Familles** (`TypePaire`) : exposition (EUR), rotation (altcoin/BTC), refuge (PAXG).
+  Paires calculées `[pairs.synthetiques]` (ETHBTC, SOLBTC, XRPBTC, PAXGBTC = A ÷ B, sans volume,
+  `core/synthetiques.rs`).
+- Pas de notification en simulation ni en rejeu ; les backtests écrivent un rapport
+  (`core/rapport.rs` : zigzag 20 %, horizon 30 bougies, délai et fausses alertes par niveau).
+- Résultat : `SignalVisuel` (prix, score, ADX, DI+/DI−, pente, RSI, ratio volume, tendance,
+  niveau et sens, tendance confirmée, vigilance générale, signaux actifs, famille, sources,
+  synthétique, unité, horodatage, génération). Nouveaux champs en `#[serde(default)]`.
+- IHM : cartes regroupées par famille, tous les indicateurs affichés avec une description au
+  survol, bandeau de vigilance générale, niveau et signaux dans le journal des alertes.
 
 Réglages par paire (`parametres.toml`, prioritaire sur `[strategy]` de `config.toml`) :
 section `[defaut]` + sections `[paires.<SYMBOLE>]`, clés `timeframe`, `min_score_alert`,
 `ema_period`, `use_supertrend`, `supertrend_period`, `supertrend_multiplier`, `adx_period`,
-`adx_min_threshold`, `volume_sma_period`, `volume_multiplier`. Actuellement les 4 paires
-sont en `1d` avec score 85, Supertrend ×3,5, ADX 28, volume ×1,5 (les retournements sont donc rares).
+`adx_min_threshold`, `volume_sma_period`, `volume_multiplier` et les clés de détection
+ci-dessus (facultatives). Actuellement toutes les paires sont en `1d` avec score 85,
+Supertrend ×3,5, ADX 28, volume ×1,5.
 
 ## 6. Sources de données temps réel
 
@@ -121,9 +137,13 @@ sont en `1d` avec score 85, Supertrend ×3,5, ADX 28, volume ×1,5 (les retourne
   choisis dans `[data_sources].providers` et dans l'IHM (au moins un).
 - Agrégation (`sources.rs`) par symbole/période/heure d'ouverture : bougie émise quand toutes
   les sources sont là, ou après 5 s si au moins deux concordent. OHLC = moyennes, volume = somme.
-- Préchauffage REST sur chaque source (200 bougies concordantes sur ≥ 2 sources requises).
+- Exigences par paire (`ExigencesSources`) : `[pairs.sources]` restreint les plateformes d'une
+  paire, `[pairs.sources_min]` le nombre de sources concordantes (défaut 2, borné). PAXGEUR :
+  Kraken seul, 1 source.
+- Préchauffage REST sur chaque source attendue (200 bougies concordantes).
 - Unités communes aux trois API : `1m`, `5m`, `15m`, `1h`, `1d`.
-- Les backtests par période n'utilisent que Binance.
+- Les backtests par période n'utilisent que Binance ; PAXGEUR y est reconstruite par
+  PAXGBTC × BTCEUR, et une paire EUR absente est reconstruite par XXXBTC × BTCEUR.
 
 ## 7. Communication IHM ↔ moteur (`protocole.rs`, `ipc.rs`, `client.rs`)
 
@@ -158,9 +178,10 @@ sont en `1d` avec score 85, Supertrend ×3,5, ADX 28, volume ×1,5 (les retourne
 - Identifiants hors dépôt : `.telegram.toml` (section `[telegram]` : `bot_token`, `chat_id`,
   `chmod 600`) à côté de `config.toml`, ou variables `PREDICT_TELEGRAM_TOKEN` /
   `PREDICT_TELEGRAM_CHAT_ID` (prioritaires). Jamais de jeton dans `config.toml` (versionné).
-- Types : démarrage, arrêt, présence IHM, retournements ; cochés dans l'IHM (menu
-  « 🔔 Telegram ») et enregistrés dans `[telegram.notifications]` de `config.toml` du moteur
-  (`engine_start`, `engine_stop`, `ui_connection`, `trend_reversal`).
+- Types : démarrage, arrêt, présence IHM, 🔴 retournement confirmé, ⚠️ vigilance, 🟠 vigilance
+  générale, 🔵 reprise ; cochés dans l'IHM (menu « 🔔 Telegram ») et enregistrés dans
+  `[telegram.notifications]` de `config.toml` du moteur (`engine_start`, `engine_stop`,
+  `ui_connection`, `trend_reversal`, `trend_warning`, `trend_warning_global`, `trend_recovery`).
 - File d'envoi asynchrone (32 messages) ; jeton masqué dans les journaux.
 - « 📨 Envoyer un message de test » : le moteur envoie aussitôt un message, quel que soit
   le choix, et renvoie le résultat de l'API Telegram (8 s max) ; succès affiché dans l'IHM,
@@ -232,5 +253,9 @@ lus à côté du `config.toml` trouvé. Les journaux sont écrits dans le **doss
   IHM rouverte dans le délai d'absence ne redéclenche pas « IHM connectée ».
 - Avec le seuil 80 et un score par paliers (0/40/70/100), seule une note de 100 alerte.
 - Les alertes provisoires (bougie en cours) peuvent disparaître à la clôture.
-- Les backtests par période ne s'appuient que sur Binance.
+- Les backtests par période ne s'appuient que sur Binance (PAXGEUR reconstruite).
+- Les paires calculées n'ont pas de volume et des mèches approchées.
+- Les signaux précoces produisent beaucoup de fausses alertes (voir les rapports de backtest) :
+  ce sont des invitations à regarder, pas des ordres.
+- Le mode console envoie lui aussi « Moteur démarré / arrêté » si Telegram est configuré.
 - Toute évolution du protocole impose de redéployer à la fois le moteur (Pi) et l'IHM (Mac).

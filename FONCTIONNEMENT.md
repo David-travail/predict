@@ -45,6 +45,48 @@ Valeurs par défaut (`config.toml`) : unité `1h`, EMA 200 + Supertrend, ADX 14 
 - Valeurs possibles : 0, 40, 70, 100. **Alerte** si `score ≥ min_score_alert` (80 par défaut ⇒ en pratique seul 100 déclenche une alerte).
 - Le seuil est réglable à chaud dans l'IHM (curseur « Seuil d'alerte »).
 
+### Indicateurs de détection précoce (`indicators/`)
+Ils réagissent avant la confirmation (EMA, Supertrend, ADX, volume, réputés lents) et alimentent les niveaux d'alerte. Réglages dans `[strategy.detection]` de `config.toml` ou dans `parametres.toml`, modifiables dans l'IHM (survol de chaque champ = description).
+- **ATR** (`atr.rs`) : amplitude moyenne d'une bougie (vrai intervalle lissé de Wilder), utilisée par l'écart extrême.
+- **RSI** (`rsi.rs`, `rsi_period` 14) : vitesse des variations, 0 à 100 (> 70 suracheté, < 30 survendu).
+- **Pivots** (`pivots.rs`, `pivot_fenetre` 5) : plus hauts / plus bas locaux, connus `pivot_fenetre` bougies après coup.
+- **Cassure de structure** (`structure.rs`) : clôture sous le dernier plus bas local (baisse) ou au-dessus du dernier plus haut local (hausse).
+- **Écart extrême** (`ecart_extreme.rs`, `ecart_periode` 22, `ecart_atr_mult` 3,0) : clôture à plus de k × ATR du plus haut (baisse) ou du plus bas (hausse) des N dernières bougies (chandelier).
+- **Divergence RSI** (`divergence.rs`) : le prix fait un plus haut plus haut mais le RSI un plus haut plus bas (baisse), ou l'inverse sur les creux ; valable `divergence_validite` (10) bougies.
+- **Croisement DI** (`adx.rs`, `calculer_adx_detaille`) : DI− passe au-dessus de DI+ (baisse) ou l'inverse ; valable `divergence_validite` bougies. La pente de l'ADX sur 3 bougies est aussi calculée.
+- **Critère ADX de la confirmation** (`adx_mode`) : `seuil` (ADX ≥ seuil, historique), `di` (et DI du sens de la tendance dominant), `pente` (ADX en hausse, même sous le seuil).
+- `signaux_precoces_actifs = false` revient au comportement d'origine (retournements confirmés seuls).
+
+### Niveaux d'alerte (`core/niveaux.rs`, `core/detection.rs`)
+Chaque bougie clôturée est analysée (`detection::analyser`) puis classée, par rapport au dernier sens **confirmé** de la paire :
+
+| Niveau | Condition | Telegram |
+|---|---|---|
+| 🟢 Calme | aucun signal précoce contraire à la tendance confirmée | – |
+| 👀 Observation | au moins un signal précoce contraire | – |
+| ⚠️ Vigilance (🔵 si hausse) | au moins `min_signaux_precoces` (2) signaux de même sens | `trend_warning` / `trend_recovery` |
+| 🟠 Vigilance générale | au moins `[alertes] min_paires_diffusion` (3) paires d'exposition en vigilance dans le même sens, ou toutes les paires de rotation en baisse | `trend_warning_global` |
+| 🔴 Retournement confirmé (🔵 si hausse) | EMA, Supertrend, ADX (selon `adx_mode`) et volume réunis dans le sens opposé à la tendance confirmée | `trend_reversal` / `trend_recovery` |
+
+- Anti-répétition : un niveau n'est renotifié qu'après 3 bougies sans lui (`BOUGIES_REARMEMENT`).
+- Messages rédigés par famille (`core/messages.rs`) : « BTC bascule à la baisse », « ETH faiblit face au BTC », « L'or prend le dessus sur le BTC », avec une piste (EURC, PAXG, BTC).
+- Pas de notification en simulation ni en rejeu.
+
+### Familles de paires et paires calculées (`[pairs]` de `config.toml`)
+- **Exposition** (défaut) : prix en euros (BTCEUR, ETHEUR, SOLEUR, XRPEUR).
+- **Rotation** : altcoin / BTC (ETHBTC, SOLBTC, XRPBTC) — l'altcoin fait-il mieux que le BTC ?
+- **Refuge** : or tokenisé (PAXGEUR, PAXGBTC) — l'or prend-il le dessus ?
+- `[pairs.types]` donne la famille d'une paire réelle ; `[pairs.sources]` les plateformes interrogées pour elle ; `[pairs.sources_min]` le nombre de sources concordantes exigé (défaut 2, borné au nombre de plateformes). PAXGEUR n'est cotée que sur **Kraken** : `sources = ["kraken"]`, `sources_min = 1`.
+- `[pairs.synthetiques.<SYMBOLE>]` (`numerateur`, `denominateur`, `type`) : paire **calculée** dans le moteur (`core/synthetiques.rs`), bougie par bougie à la même heure d'ouverture : clôture = clôture A / clôture B. Approximation : haut et bas estimés, **pas de volume** (affiché « n/a » : la confirmation s'en passe, le score plafonne à 70). Les deux composantes doivent avoir la même période.
+- Backtests (Binance seul) : PAXG/EUR n'y existant pas, PAXGEUR est **reconstruite** par PAXGBTC × BTCEUR (`telecharger_binance`).
+
+### Rapport de backtest (`core/rapport.rs`)
+Chaque test sur période ou fichier écrit `rapport_<...>.txt` à côté de l'historique :
+- retournements majeurs = zigzag de 20 % sur les clôtures ;
+- pour chacun et pour chaque niveau (vigilance, vigilance générale, confirmation) : délai en bougies de la première alerte dans le sens du mouvement (au plus 30 bougies avant l'extrême) et mouvement déjà fait à l'alerte ;
+- fausses alertes : apparition d'un niveau non suivie d'un mouvement de 20 % dans les 30 bougies ;
+- tableau récapitulatif par paire.
+
 ## 2. Fonctionnement de l'application
 
 ### Architecture
