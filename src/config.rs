@@ -346,15 +346,15 @@ impl ConfigurationApplication {
             }
         }
 
-        if let Ok(jeton) = std::env::var("PREDICT_TELEGRAM_TOKEN") {
-            if !jeton.trim().is_empty() {
-                self.telegram.jeton_bot = jeton;
-            }
+        if let Ok(jeton) = std::env::var("PREDICT_TELEGRAM_TOKEN")
+            && !jeton.trim().is_empty()
+        {
+            self.telegram.jeton_bot = jeton;
         }
-        if let Ok(chat) = std::env::var("PREDICT_TELEGRAM_CHAT_ID") {
-            if !chat.trim().is_empty() {
-                self.telegram.identifiant_chat = chat;
-            }
+        if let Ok(chat) = std::env::var("PREDICT_TELEGRAM_CHAT_ID")
+            && !chat.trim().is_empty()
+        {
+            self.telegram.identifiant_chat = chat;
         }
 
         self.valider()
