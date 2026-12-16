@@ -58,7 +58,10 @@ pub fn adresse_proxy(proxy: &str) -> String {
 ///
 /// Sortie : client avec délai de 30 secondes et proxy courant, ou erreur de configuration.
 pub fn client_http() -> Result<reqwest::Client, reqwest::Error> {
-    let mut constructeur = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30));
+    // Coinbase refuse les requêtes sans User-Agent (« User-Agent header is required »).
+    let mut constructeur = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent(concat!("predict/", env!("CARGO_PKG_VERSION")));
     if let Some(proxy) = proxy() {
         constructeur = constructeur.proxy(reqwest::Proxy::all(proxy)?);
     }
