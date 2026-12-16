@@ -21,7 +21,10 @@ pub fn combiner(symbole: &str, numerateur: &Bougie, denominateur: &Bougie) -> Op
         return None;
     }
     let d = denominateur;
-    if [d.ouverture, d.haut, d.bas, d.cloture].iter().any(|v| *v <= 0.0 || !v.is_finite()) {
+    if [d.ouverture, d.haut, d.bas, d.cloture]
+        .iter()
+        .any(|v| *v <= 0.0 || !v.is_finite())
+    {
         return None;
     }
     let ouverture = numerateur.ouverture / d.ouverture;
@@ -45,7 +48,11 @@ pub fn combiner(symbole: &str, numerateur: &Bougie, denominateur: &Bougie) -> Op
 ///
 /// Entrées : symbole calculé, historiques chronologiques du numérateur et du dénominateur.
 /// Sortie : bougies combinées pour chaque heure d'ouverture présente des deux côtés.
-pub fn construire_historique(symbole: &str, numerateur: &[Bougie], denominateur: &[Bougie]) -> Vec<Bougie> {
+pub fn construire_historique(
+    symbole: &str,
+    numerateur: &[Bougie],
+    denominateur: &[Bougie],
+) -> Vec<Bougie> {
     let par_heure: HashMap<i64, &Bougie> = denominateur
         .iter()
         .map(|b| (b.instant_ouverture.timestamp_millis(), b))
@@ -135,10 +142,21 @@ mod tests {
 
     #[test]
     fn historique_aligne_sur_les_heures_communes() {
-        let num = [bougie("A", 1, [10.0; 4], true), bougie("A", 2, [12.0; 4], true), bougie("A", 3, [14.0; 4], true)];
-        let den = [bougie("B", 2, [2.0; 4], true), bougie("B", 3, [7.0; 4], true), bougie("B", 4, [1.0; 4], true)];
+        let num = [
+            bougie("A", 1, [10.0; 4], true),
+            bougie("A", 2, [12.0; 4], true),
+            bougie("A", 3, [14.0; 4], true),
+        ];
+        let den = [
+            bougie("B", 2, [2.0; 4], true),
+            bougie("B", 3, [7.0; 4], true),
+            bougie("B", 4, [1.0; 4], true),
+        ];
         let h = construire_historique("AB", &num, &den);
-        assert_eq!(h.iter().map(|b| b.cloture).collect::<Vec<_>>(), vec![6.0, 2.0]);
+        assert_eq!(
+            h.iter().map(|b| b.cloture).collect::<Vec<_>>(),
+            vec![6.0, 2.0]
+        );
     }
 
     #[test]

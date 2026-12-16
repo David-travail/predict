@@ -22,9 +22,15 @@ pub fn lecture(symbole: &str, famille: TypePaire, sens: DirectionAlerte) -> Stri
     let contre_btc = symbole.to_uppercase().ends_with("BTC");
     match (famille, sens) {
         (TypePaire::Rotation, DirectionAlerte::Baisse) => format!("{actif} faiblit face au BTC"),
-        (TypePaire::Rotation, DirectionAlerte::Hausse) => format!("{actif} reprend le dessus sur le BTC"),
-        (TypePaire::Refuge, DirectionAlerte::Hausse) if contre_btc => "L'or prend le dessus sur le BTC".into(),
-        (TypePaire::Refuge, DirectionAlerte::Baisse) if contre_btc => "Le BTC reprend le dessus sur l'or".into(),
+        (TypePaire::Rotation, DirectionAlerte::Hausse) => {
+            format!("{actif} reprend le dessus sur le BTC")
+        }
+        (TypePaire::Refuge, DirectionAlerte::Hausse) if contre_btc => {
+            "L'or prend le dessus sur le BTC".into()
+        }
+        (TypePaire::Refuge, DirectionAlerte::Baisse) if contre_btc => {
+            "Le BTC reprend le dessus sur l'or".into()
+        }
         (TypePaire::Refuge, DirectionAlerte::Hausse) => "L'or monte en euros".into(),
         (TypePaire::Refuge, DirectionAlerte::Baisse) => "L'or baisse en euros".into(),
         (TypePaire::Exposition, _) => format!("{actif} bascule à la {}", sens.libelle()),
@@ -35,24 +41,41 @@ pub fn lecture(symbole: &str, famille: TypePaire, sens: DirectionAlerte) -> Stri
 ///
 /// Entrées : symbole, famille, niveau et sens.
 /// Sortie : phrase indiquant quand basculer et vers quoi.
-pub fn piste(symbole: &str, famille: TypePaire, niveau: NiveauAlerte, sens: DirectionAlerte) -> String {
+pub fn piste(
+    symbole: &str,
+    famille: TypePaire,
+    niveau: NiveauAlerte,
+    sens: DirectionAlerte,
+) -> String {
     let actif = base(symbole);
     let confirme = niveau == NiveauAlerte::Confirme;
     let contre_btc = symbole.to_uppercase().ends_with("BTC");
     match (famille, sens) {
-        (TypePaire::Rotation, DirectionAlerte::Baisse) => format!("Moment logique pour passer de {actif} au BTC."),
-        (TypePaire::Rotation, DirectionAlerte::Hausse) => format!("Moment logique pour revenir du BTC vers {actif}."),
-        (TypePaire::Refuge, DirectionAlerte::Hausse) if contre_btc => "Moment logique pour passer du BTC à PAXG.".into(),
-        (TypePaire::Refuge, DirectionAlerte::Baisse) if contre_btc => "Moment logique pour revenir de PAXG vers le BTC.".into(),
+        (TypePaire::Rotation, DirectionAlerte::Baisse) => {
+            format!("Moment logique pour passer de {actif} au BTC.")
+        }
+        (TypePaire::Rotation, DirectionAlerte::Hausse) => {
+            format!("Moment logique pour revenir du BTC vers {actif}.")
+        }
+        (TypePaire::Refuge, DirectionAlerte::Hausse) if contre_btc => {
+            "Moment logique pour passer du BTC à PAXG.".into()
+        }
+        (TypePaire::Refuge, DirectionAlerte::Baisse) if contre_btc => {
+            "Moment logique pour revenir de PAXG vers le BTC.".into()
+        }
         (TypePaire::Refuge, _) => "Indication sur l'or en euros, à lire avec PAXGBTC.".into(),
         (TypePaire::Exposition, DirectionAlerte::Baisse) if confirme => {
             "Tendance changée (tardif mais fiable) : le reste passe à l'abri (EURC ou PAXG).".into()
         }
-        (TypePaire::Exposition, DirectionAlerte::Baisse) => "Retournement probable mais pas acquis.".into(),
+        (TypePaire::Exposition, DirectionAlerte::Baisse) => {
+            "Retournement probable mais pas acquis.".into()
+        }
         (TypePaire::Exposition, DirectionAlerte::Hausse) if confirme => {
             "Signal pour revenir de l'EURC ou de PAXG vers la crypto.".into()
         }
-        (TypePaire::Exposition, DirectionAlerte::Hausse) => "Reprise possible, pas encore acquise.".into(),
+        (TypePaire::Exposition, DirectionAlerte::Hausse) => {
+            "Reprise possible, pas encore acquise.".into()
+        }
     }
 }
 
@@ -78,7 +101,12 @@ pub fn message_paire(a: &AlertePaire) -> String {
         .map(|s| s.signal.libelle())
         .collect();
     let mut lignes = vec![
-        format!("{} {} — {}", a.niveau.icone(Some(a.sens)), a.niveau.libelle(Some(a.sens)), a.symbole),
+        format!(
+            "{} {} — {}",
+            a.niveau.icone(Some(a.sens)),
+            a.niveau.libelle(Some(a.sens)),
+            a.symbole
+        ),
         format!("Famille : {} · Période : {}", a.famille.libelle(), a.unite),
         format!("Lecture : {}", lecture(a.symbole, a.famille, a.sens)),
         format!("Prix : {}", formater_prix(a.prix)),
@@ -91,7 +119,10 @@ pub fn message_paire(a: &AlertePaire) -> String {
     if let Some(rsi) = a.rsi {
         lignes.push(format!("RSI : {rsi:.1}"));
     }
-    lignes.push(format!("Piste : {}", piste(a.symbole, a.famille, a.niveau, a.sens)));
+    lignes.push(format!(
+        "Piste : {}",
+        piste(a.symbole, a.famille, a.niveau, a.sens)
+    ));
     lignes.push(format!("Heure : {}", a.horodatage));
     lignes.join("\n")
 }
@@ -130,18 +161,49 @@ mod tests {
 
     #[test]
     fn lectures_par_famille() {
-        assert_eq!(lecture("ETHBTC", TypePaire::Rotation, DirectionAlerte::Baisse), "ETH faiblit face au BTC");
-        assert_eq!(lecture("PAXGBTC", TypePaire::Refuge, DirectionAlerte::Hausse), "L'or prend le dessus sur le BTC");
-        assert_eq!(lecture("BTCEUR", TypePaire::Exposition, DirectionAlerte::Baisse), "BTC bascule à la baisse");
-        assert!(piste("SOLBTC", TypePaire::Rotation, NiveauAlerte::Vigilance, DirectionAlerte::Baisse).contains("de SOL au BTC"));
-        assert!(piste("PAXGBTC", TypePaire::Refuge, NiveauAlerte::Vigilance, DirectionAlerte::Hausse).contains("du BTC à PAXG"));
+        assert_eq!(
+            lecture("ETHBTC", TypePaire::Rotation, DirectionAlerte::Baisse),
+            "ETH faiblit face au BTC"
+        );
+        assert_eq!(
+            lecture("PAXGBTC", TypePaire::Refuge, DirectionAlerte::Hausse),
+            "L'or prend le dessus sur le BTC"
+        );
+        assert_eq!(
+            lecture("BTCEUR", TypePaire::Exposition, DirectionAlerte::Baisse),
+            "BTC bascule à la baisse"
+        );
+        assert!(
+            piste(
+                "SOLBTC",
+                TypePaire::Rotation,
+                NiveauAlerte::Vigilance,
+                DirectionAlerte::Baisse
+            )
+            .contains("de SOL au BTC")
+        );
+        assert!(
+            piste(
+                "PAXGBTC",
+                TypePaire::Refuge,
+                NiveauAlerte::Vigilance,
+                DirectionAlerte::Hausse
+            )
+            .contains("du BTC à PAXG")
+        );
     }
 
     #[test]
     fn message_complet() {
         let signaux = [
-            SignalDetection { signal: SignalPrecoce::EcartExtreme, direction: DirectionAlerte::Baisse },
-            SignalDetection { signal: SignalPrecoce::Divergence, direction: DirectionAlerte::Hausse },
+            SignalDetection {
+                signal: SignalPrecoce::EcartExtreme,
+                direction: DirectionAlerte::Baisse,
+            },
+            SignalDetection {
+                signal: SignalPrecoce::Divergence,
+                direction: DirectionAlerte::Hausse,
+            },
         ];
         let m = message_paire(&AlertePaire {
             symbole: "ETHEUR",
@@ -158,6 +220,9 @@ mod tests {
         assert!(m.contains("Signaux : Écart extrême\n"));
         assert!(m.contains("RSI : 38.2"));
         assert!(m.contains("Prix : 2345.68"));
-        assert!(message_generale(DirectionAlerte::Baisse, &["BTCEUR".into()], "x").contains("Le marché bascule à la baisse"));
+        assert!(
+            message_generale(DirectionAlerte::Baisse, &["BTCEUR".into()], "x")
+                .contains("Le marché bascule à la baisse")
+        );
     }
 }

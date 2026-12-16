@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, HashMap};
 pub const BOUGIES_REARMEMENT: u64 = 3;
 
 /// Niveau d'alerte d'une paire ; son sens est donné à part (`DirectionAlerte`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
+)]
 pub enum NiveauAlerte {
     /// Aucun signal.
     #[default]
@@ -120,27 +122,41 @@ impl EtatPaire {
             Some(sens) if self.tendance_confirmee != Some(sens) => {
                 self.tendance_confirmee = Some(sens);
                 self.bougie_confirmation = Some(self.bougies);
-                NiveauPaire { niveau: NiveauAlerte::Confirme, direction: Some(sens) }
+                NiveauPaire {
+                    niveau: NiveauAlerte::Confirme,
+                    direction: Some(sens),
+                }
             }
             _ => self.niveau_precoce(signaux, min_signaux.max(1)),
         };
         self.courant = niveau;
-        let notifiable = matches!(niveau.niveau, NiveauAlerte::Vigilance | NiveauAlerte::Confirme);
-        let cle = niveau.direction.filter(|_| notifiable).map(|d| (niveau.niveau, d));
+        let notifiable = matches!(
+            niveau.niveau,
+            NiveauAlerte::Vigilance | NiveauAlerte::Confirme
+        );
+        let cle = niveau
+            .direction
+            .filter(|_| notifiable)
+            .map(|d| (niveau.niveau, d));
         let a_notifier = self.anti_repetition.noter(self.bougies, cle);
         (niveau, a_notifier)
     }
 
     fn niveau_precoce(&self, signaux: &[SignalDetection], min_signaux: usize) -> NiveauPaire {
         let compter = |d: DirectionAlerte| signaux.iter().filter(|s| s.direction == d).count();
-        let (baisse, hausse) = (compter(DirectionAlerte::Baisse), compter(DirectionAlerte::Hausse));
+        let (baisse, hausse) = (
+            compter(DirectionAlerte::Baisse),
+            compter(DirectionAlerte::Hausse),
+        );
         let sens = match self.tendance_confirmee {
             Some(tendance) => Some(tendance.opposee()),
             None if baisse > hausse => Some(DirectionAlerte::Baisse),
             None if hausse > baisse => Some(DirectionAlerte::Hausse),
             None => None,
         };
-        let Some(sens) = sens else { return NiveauPaire::default() };
+        let Some(sens) = sens else {
+            return NiveauPaire::default();
+        };
         let nombre = compter(sens);
         let niveau = if nombre >= min_signaux {
             NiveauAlerte::Vigilance
@@ -149,13 +165,17 @@ impl EtatPaire {
         } else {
             return NiveauPaire::default();
         };
-        NiveauPaire { niveau, direction: Some(sens) }
+        NiveauPaire {
+            niveau,
+            direction: Some(sens),
+        }
     }
 
     /// Indique si la paire est en alerte dans un sens : vigilance en cours, ou retournement
     /// confirmé il y a au plus `recence` bougies.
     pub fn en_alerte(&self, sens: DirectionAlerte, recence: u64) -> bool {
-        let vigilance = self.courant.niveau == NiveauAlerte::Vigilance && self.courant.direction == Some(sens);
+        let vigilance =
+            self.courant.niveau == NiveauAlerte::Vigilance && self.courant.direction == Some(sens);
         let confirmation_recente = self.tendance_confirmee == Some(sens)
             && self
                 .bougie_confirmation
@@ -196,8 +216,11 @@ impl EtatAlertes {
         recence: u64,
     ) -> (Option<DirectionAlerte>, bool) {
         let en_alerte = |famille: TypePaire, sens: DirectionAlerte| {
-            let symboles: Vec<&String> =
-                types.iter().filter(|(_, t)| **t == famille).map(|(s, _)| s).collect();
+            let symboles: Vec<&String> = types
+                .iter()
+                .filter(|(_, t)| **t == famille)
+                .map(|(s, _)| s)
+                .collect();
             let nombre = symboles
                 .iter()
                 .filter_map(|s| self.paires.get(*s))
@@ -209,7 +232,8 @@ impl EtatAlertes {
             let (nombre, total) = en_alerte(TypePaire::Exposition, sens);
             total > 0 && nombre >= min_paires_diffusion.max(1).min(total)
         };
-        let (rotation_baisse, total_rotation) = en_alerte(TypePaire::Rotation, DirectionAlerte::Baisse);
+        let (rotation_baisse, total_rotation) =
+            en_alerte(TypePaire::Rotation, DirectionAlerte::Baisse);
         let generale = if diffusion(DirectionAlerte::Baisse)
             || (total_rotation > 0 && rotation_baisse == total_rotation)
         {
@@ -236,9 +260,13 @@ impl EtatAlertes {
         };
         match self.generale {
             Some(sens)
-                if etat.courant.niveau != NiveauAlerte::Confirme && etat.en_alerte(sens, recence) =>
+                if etat.courant.niveau != NiveauAlerte::Confirme
+                    && etat.en_alerte(sens, recence) =>
             {
-                NiveauPaire { niveau: NiveauAlerte::VigilanceGenerale, direction: Some(sens) }
+                NiveauPaire {
+                    niveau: NiveauAlerte::VigilanceGenerale,
+                    direction: Some(sens),
+                }
             }
             _ => etat.courant,
         }
@@ -269,10 +297,16 @@ mod tests {
         assert_eq!(n.niveau, NiveauAlerte::Confirme);
         assert!(notifier);
         // Toujours haussier : rien.
-        assert_eq!(etat.evaluer(Some(HAUSSE), &[], 2).0.niveau, NiveauAlerte::Calme);
+        assert_eq!(
+            etat.evaluer(Some(HAUSSE), &[], 2).0.niveau,
+            NiveauAlerte::Calme
+        );
         // Un signal baissier : observation, pas de notification.
         let (n, notifier) = etat.evaluer(Some(HAUSSE), &signaux(1, BAISSE), 2);
-        assert_eq!((n.niveau, n.direction), (NiveauAlerte::Observation, Some(BAISSE)));
+        assert_eq!(
+            (n.niveau, n.direction),
+            (NiveauAlerte::Observation, Some(BAISSE))
+        );
         assert!(!notifier);
         // Deux signaux baissiers : vigilance notifiée une fois.
         assert!(etat.evaluer(None, &signaux(2, BAISSE), 2).1);
@@ -281,19 +315,31 @@ mod tests {
         assert!(!notifier, "pas de répétition");
         // Confirmation baissière.
         let (n, notifier) = etat.evaluer(Some(BAISSE), &signaux(3, BAISSE), 2);
-        assert_eq!((n.niveau, n.direction), (NiveauAlerte::Confirme, Some(BAISSE)));
+        assert_eq!(
+            (n.niveau, n.direction),
+            (NiveauAlerte::Confirme, Some(BAISSE))
+        );
         assert!(notifier);
         // Les signaux baissiers vont maintenant dans le sens de la tendance : calme.
-        assert_eq!(etat.evaluer(Some(BAISSE), &signaux(3, BAISSE), 2).0.niveau, NiveauAlerte::Calme);
+        assert_eq!(
+            etat.evaluer(Some(BAISSE), &signaux(3, BAISSE), 2).0.niveau,
+            NiveauAlerte::Calme
+        );
     }
 
     #[test]
     fn signaux_dans_le_sens_de_la_tendance_ignores_et_reprise() {
         let mut etat = EtatPaire::default();
         etat.evaluer(Some(BAISSE), &[], 2);
-        assert_eq!(etat.evaluer(None, &signaux(4, BAISSE), 2).0.niveau, NiveauAlerte::Calme);
+        assert_eq!(
+            etat.evaluer(None, &signaux(4, BAISSE), 2).0.niveau,
+            NiveauAlerte::Calme
+        );
         let (n, notifier) = etat.evaluer(None, &signaux(2, HAUSSE), 2);
-        assert_eq!((n.niveau, n.direction), (NiveauAlerte::Vigilance, Some(HAUSSE)));
+        assert_eq!(
+            (n.niveau, n.direction),
+            (NiveauAlerte::Vigilance, Some(HAUSSE))
+        );
         assert_eq!(n.niveau.icone(n.direction), "🔵");
         assert!(notifier);
     }
@@ -319,16 +365,26 @@ mod tests {
         let mut s = signaux(2, BAISSE);
         s.extend(signaux(1, HAUSSE));
         let (n, _) = etat.evaluer(None, &s, 2);
-        assert_eq!((n.niveau, n.direction), (NiveauAlerte::Vigilance, Some(BAISSE)));
+        assert_eq!(
+            (n.niveau, n.direction),
+            (NiveauAlerte::Vigilance, Some(BAISSE))
+        );
         let egalite = [signaux(1, BAISSE), signaux(1, HAUSSE)].concat();
-        assert_eq!(etat.evaluer(None, &egalite, 2).0.niveau, NiveauAlerte::Calme);
+        assert_eq!(
+            etat.evaluer(None, &egalite, 2).0.niveau,
+            NiveauAlerte::Calme
+        );
     }
 
     fn types(exposition: &[&str], rotation: &[&str]) -> BTreeMap<String, TypePaire> {
         exposition
             .iter()
             .map(|s| (s.to_string(), TypePaire::Exposition))
-            .chain(rotation.iter().map(|s| (s.to_string(), TypePaire::Rotation)))
+            .chain(
+                rotation
+                    .iter()
+                    .map(|s| (s.to_string(), TypePaire::Rotation)),
+            )
             .collect()
     }
 
@@ -340,16 +396,31 @@ mod tests {
 
     #[test]
     fn vigilance_generale_par_diffusion_et_par_rotation() {
-        let familles = types(&["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR"], &["ETHBTC", "SOLBTC"]);
+        let familles = types(
+            &["BTCEUR", "ETHEUR", "SOLEUR", "XRPEUR"],
+            &["ETHBTC", "SOLBTC"],
+        );
         let mut alertes = EtatAlertes::default();
         mettre_en_vigilance(&mut alertes, "BTCEUR", BAISSE);
         mettre_en_vigilance(&mut alertes, "ETHEUR", BAISSE);
         assert_eq!(alertes.evaluer_generale(&familles, 3, 10), (None, false));
         mettre_en_vigilance(&mut alertes, "SOLEUR", BAISSE);
-        assert_eq!(alertes.evaluer_generale(&familles, 3, 10), (Some(BAISSE), true));
-        assert_eq!(alertes.evaluer_generale(&familles, 3, 10), (Some(BAISSE), false));
-        assert_eq!(alertes.niveau_affiche("ETHEUR", 10).niveau, NiveauAlerte::VigilanceGenerale);
-        assert_eq!(alertes.niveau_affiche("XRPEUR", 10).niveau, NiveauAlerte::Calme);
+        assert_eq!(
+            alertes.evaluer_generale(&familles, 3, 10),
+            (Some(BAISSE), true)
+        );
+        assert_eq!(
+            alertes.evaluer_generale(&familles, 3, 10),
+            (Some(BAISSE), false)
+        );
+        assert_eq!(
+            alertes.niveau_affiche("ETHEUR", 10).niveau,
+            NiveauAlerte::VigilanceGenerale
+        );
+        assert_eq!(
+            alertes.niveau_affiche("XRPEUR", 10).niveau,
+            NiveauAlerte::Calme
+        );
 
         let mut rotation = EtatAlertes::default();
         mettre_en_vigilance(&mut rotation, "ETHBTC", BAISSE);

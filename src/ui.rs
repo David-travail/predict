@@ -1,5 +1,4 @@
 use crate::client::{ClientMoteur, RetourReseau};
-use crate::serveurs::{ServeursConnus, normaliser_adresse};
 use crate::config::{ChoixNotifications, ConfigurationStrategie, Parametrages, Portee};
 use crate::core::detection::{SignalDetection, SignalPrecoce};
 use crate::core::modeles::{DirectionAlerte, Tendance, TypePaire};
@@ -8,6 +7,7 @@ use crate::data::sources::Fournisseur;
 use crate::protocole::{
     ContenuDossier, ContenuEvenement, EtatMoteur, ReponseMoteur, RequeteIhm, RessourcesServeur,
 };
+use crate::serveurs::{ServeursConnus, normaliser_adresse};
 use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -387,7 +387,11 @@ impl ApplicationCryptobot {
         let saisie_adresse = if connexion.adresse_interne.is_some() {
             String::new()
         } else {
-            connexion.adresse.lock().map(|a| a.clone()).unwrap_or_default()
+            connexion
+                .adresse
+                .lock()
+                .map(|a| a.clone())
+                .unwrap_or_default()
         };
         Self {
             connexion,
@@ -435,14 +439,24 @@ impl ApplicationCryptobot {
 
     /// Lance un thread réseau vers l'adresse courante de la connexion.
     fn demarrer_client(connexion: &ConnexionIhm) -> ClientMoteur {
-        let adresse = connexion.adresse.lock().map(|a| a.clone()).unwrap_or_default();
+        let adresse = connexion
+            .adresse
+            .lock()
+            .map(|a| a.clone())
+            .unwrap_or_default();
         let contexte = connexion.contexte.clone();
-        crate::client::demarrer(adresse, connexion.intervalle, move || contexte.request_repaint())
+        crate::client::demarrer(adresse, connexion.intervalle, move || {
+            contexte.request_repaint()
+        })
     }
 
     /// Adresse du moteur actuellement interrogé.
     fn adresse(&self) -> String {
-        self.connexion.adresse.lock().map(|a| a.clone()).unwrap_or_default()
+        self.connexion
+            .adresse
+            .lock()
+            .map(|a| a.clone())
+            .unwrap_or_default()
     }
 
     /// Quitte le moteur courant et se connecte à un autre ; l'affichage repart de zéro et
@@ -452,7 +466,10 @@ impl ApplicationCryptobot {
     fn changer_de_serveur(&mut self, adresse: String, retenir: bool) {
         if retenir {
             self.serveurs.utiliser(&adresse);
-            if let Err(erreur) = self.serveurs.enregistrer(&crate::serveurs::chemin_fichier()) {
+            if let Err(erreur) = self
+                .serveurs
+                .enregistrer(&crate::serveurs::chemin_fichier())
+            {
                 tracing::warn!("Serveurs récents non enregistrés : {erreur}");
             }
         }
@@ -532,7 +549,10 @@ impl ApplicationCryptobot {
             }
             if let Some(interne) = &interne {
                 let actif = *interne == adresse;
-                if ui.selectable_label(actif, "🏠 Moteur local (ce processus)").clicked() {
+                if ui
+                    .selectable_label(actif, "🏠 Moteur local (ce processus)")
+                    .clicked()
+                {
                     choisi = Some((interne.clone(), false));
                 }
             }
@@ -553,7 +573,10 @@ impl ApplicationCryptobot {
         });
         if let Some(serveur) = oublie {
             self.serveurs.oublier(&serveur);
-            if let Err(erreur) = self.serveurs.enregistrer(&crate::serveurs::chemin_fichier()) {
+            if let Err(erreur) = self
+                .serveurs
+                .enregistrer(&crate::serveurs::chemin_fichier())
+            {
                 tracing::warn!("Serveurs récents non enregistrés : {erreur}");
             }
         }
@@ -629,9 +652,9 @@ impl ApplicationCryptobot {
             .map(|signal| (signal.symbole.clone(), signal))
             .collect();
         self.nb_messages = etat.nb_messages;
-        self.dernier_message = etat.dernier_message_il_y_a_ms.and_then(|ms| {
-            Instant::now().checked_sub(std::time::Duration::from_millis(ms))
-        });
+        self.dernier_message = etat
+            .dernier_message_il_y_a_ms
+            .and_then(|ms| Instant::now().checked_sub(std::time::Duration::from_millis(ms)));
         if etat.statut != self.dernier_statut_moteur {
             if let Some(statut) = &etat.statut {
                 self.statut = statut.clone();
@@ -833,12 +856,18 @@ impl ApplicationCryptobot {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for dossier in &contenu.dossiers {
-                            if ui.selectable_label(false, format!("📁 {dossier}")).clicked() {
+                            if ui
+                                .selectable_label(false, format!("📁 {dossier}"))
+                                .clicked()
+                            {
                                 aller_vers = Some(joindre(&contenu.chemin, dossier));
                             }
                         }
                         for fichier in &contenu.fichiers_json {
-                            if ui.selectable_label(false, format!("📄 {fichier}")).clicked() {
+                            if ui
+                                .selectable_label(false, format!("📄 {fichier}"))
+                                .clicked()
+                            {
                                 fichier_choisi = Some(joindre(&contenu.chemin, fichier));
                             }
                         }
@@ -1146,7 +1175,10 @@ fn texte_ressources(r: &RessourcesServeur) -> String {
     } else {
         String::new()
     };
-    format!("🖥 Serveur : CPU {:.1} % · RAM {memoire}{part}", r.cpu_pourcent)
+    format!(
+        "🖥 Serveur : CPU {:.1} % · RAM {memoire}{part}",
+        r.cpu_pourcent
+    )
 }
 
 impl eframe::App for ApplicationCryptobot {
@@ -1198,7 +1230,6 @@ impl eframe::App for ApplicationCryptobot {
                 ui.disable();
             }
             ui.horizontal(|ui| {
-
                 if matches!(
                     self.mode_actif,
                     ModeExecution::TempsReel | ModeExecution::Simulation

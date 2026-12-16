@@ -31,7 +31,11 @@ impl EcartExtreme {
 /// Entrées : bougies chronologiques, nombre N de bougies (fenêtre des extrêmes et période de
 /// l'ATR) et multiplicateur k.
 /// Sortie : mesure, ou `None` si l'historique est trop court pour l'ATR.
-pub fn calculer_ecart(bougies: &[Bougie], periode: usize, multiplicateur: f64) -> Option<EcartExtreme> {
+pub fn calculer_ecart(
+    bougies: &[Bougie],
+    periode: usize,
+    multiplicateur: f64,
+) -> Option<EcartExtreme> {
     let atr = calculer_atr(bougies, periode)?;
     let fenetre = &bougies[bougies.len() - periode..];
     let plus_haut = fenetre.iter().map(|b| b.haut).fold(f64::MIN, f64::max);

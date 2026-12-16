@@ -197,8 +197,11 @@ impl Instantane {
     /// Construit la réponse à `LireEtat` pour un curseur donné.
     fn etat(&self, curseur: u64) -> EtatMoteur {
         let mut nouveaux = self.journal.iter().filter(|e| e.seq > curseur);
-        let evenements: Vec<Evenement> =
-            nouveaux.by_ref().take(EVENEMENTS_PAR_REPONSE).cloned().collect();
+        let evenements: Vec<Evenement> = nouveaux
+            .by_ref()
+            .take(EVENEMENTS_PAR_REPONSE)
+            .cloned()
+            .collect();
         let suite = nouveaux.next().is_some();
         EtatMoteur {
             instance: self.instance,
@@ -210,9 +213,7 @@ impl Instantane {
             fournisseurs: self.fournisseurs.clone(),
             paires: self.paires.values().cloned().collect(),
             nb_messages: self.nb_messages,
-            dernier_message_il_y_a_ms: self
-                .dernier_message
-                .map(|t| t.elapsed().as_millis() as u64),
+            dernier_message_il_y_a_ms: self.dernier_message.map(|t| t.elapsed().as_millis() as u64),
             evenements,
             suite,
             ressources: self.ressources,
@@ -515,8 +516,8 @@ async fn traiter(requete: RequeteIhm, ip: IpAddr, partage: &Partage) -> ReponseM
                 return echec("Sélectionnez au moins un flux de données.".to_string());
             }
             let reglages = Some((parametrages.clone(), fournisseurs.clone()));
-            let resultat = partage.commander(mode, reglages, |generation| {
-                CommandeMoteur::Demarrer {
+            let resultat =
+                partage.commander(mode, reglages, |generation| CommandeMoteur::Demarrer {
                     generation,
                     mode,
                     date_debut,
@@ -525,13 +526,14 @@ async fn traiter(requete: RequeteIhm, ip: IpAddr, partage: &Partage) -> ReponseM
                     symboles_test,
                     parametrages,
                     fournisseurs,
-                }
-            });
+                });
             resultat_commande(resultat, "Démarrage demandé.")
         }
         RequeteIhm::Arreter { mode } => {
-            let resultat =
-                partage.commander(mode, None, |generation| CommandeMoteur::Arreter { generation, mode });
+            let resultat = partage.commander(mode, None, |generation| CommandeMoteur::Arreter {
+                generation,
+                mode,
+            });
             resultat_commande(resultat, "Arrêt demandé.")
         }
         RequeteIhm::SauvegarderParametrages { parametrages } => {
@@ -732,7 +734,9 @@ fn lister_dossier(chemin: &str) -> ContenuDossier {
         }
     }
     contenu.dossiers.sort_unstable_by_key(|n| n.to_lowercase());
-    contenu.fichiers_json.sort_unstable_by_key(|n| n.to_lowercase());
+    contenu
+        .fichiers_json
+        .sort_unstable_by_key(|n| n.to_lowercase());
     let total = contenu.dossiers.len() + contenu.fichiers_json.len();
     if total > ENTREES_DOSSIER_MAX {
         contenu.tronque = true;
@@ -866,10 +870,8 @@ mod tests {
         let (tx_signaux, rx_signaux) = mpsc::channel(8);
         let (tx_statut, rx_statut) = mpsc::unbounded_channel();
         let (tx_arret, rx_arret) = tokio::sync::oneshot::channel::<()>();
-        let chemin_config = std::env::temp_dir().join(format!(
-            "predict-test-config-{}.toml",
-            std::process::id()
-        ));
+        let chemin_config =
+            std::env::temp_dir().join(format!("predict-test-config-{}.toml", std::process::id()));
         std::fs::write(&chemin_config, include_str!("../config.toml")).unwrap();
         let serveur = tokio::spawn(servir(
             listener,
@@ -911,7 +913,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(reponse, ReponseMoteur::Resultat { succes: true, .. }));
+        assert!(matches!(
+            reponse,
+            ReponseMoteur::Resultat { succes: true, .. }
+        ));
         let ReponseMoteur::Etat(etat) = echanger(&adresse, &RequeteIhm::LireEtat { curseur: 0 })
             .await
             .unwrap()
@@ -919,7 +924,8 @@ mod tests {
             panic!("état attendu");
         };
         assert_eq!(etat.notifications, choix);
-        let relue = crate::config::ConfigurationApplication::charger_config(&chemin_config).unwrap();
+        let relue =
+            crate::config::ConfigurationApplication::charger_config(&chemin_config).unwrap();
         assert_eq!(relue.telegram.notifications, choix);
         std::fs::remove_file(&chemin_config).unwrap();
 
@@ -933,11 +939,18 @@ mod tests {
         .unwrap();
         assert!(matches!(
             reponse,
-            ReponseMoteur::Resultat { succes: true, generation: Some(1), .. }
+            ReponseMoteur::Resultat {
+                succes: true,
+                generation: Some(1),
+                ..
+            }
         ));
         assert!(matches!(
             rx_moteur.recv().await.unwrap(),
-            CommandeMoteur::Arreter { generation: 1, mode: ModeExecution::BacktestFichier }
+            CommandeMoteur::Arreter {
+                generation: 1,
+                mode: ModeExecution::BacktestFichier
+            }
         ));
 
         tx_signaux.send(signal(1, "BTCEUR", true)).await.unwrap();
@@ -963,7 +976,10 @@ mod tests {
         assert_eq!(etat.generation, 1);
         assert_eq!(etat.mode, ModeExecution::BacktestFichier);
         assert_eq!(etat.paires.len(), 1);
-        assert!(matches!(etat.evenements[0].contenu, ContenuEvenement::Alerte(_)));
+        assert!(matches!(
+            etat.evenements[0].contenu,
+            ContenuEvenement::Alerte(_)
+        ));
 
         let invalide = {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -973,7 +989,10 @@ mod tests {
             flux.read_to_string(&mut texte).await.unwrap();
             serde_json::from_str::<ReponseMoteur>(texte.trim()).unwrap()
         };
-        assert!(matches!(invalide, ReponseMoteur::Resultat { succes: false, .. }));
+        assert!(matches!(
+            invalide,
+            ReponseMoteur::Resultat { succes: false, .. }
+        ));
 
         let _ = tx_arret.send(());
         serveur.await.unwrap().unwrap();

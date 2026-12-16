@@ -22,7 +22,9 @@ pub const ENTREES_DOSSIER_MAX: usize = 500;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RequeteIhm {
     /// Lecture périodique. `curseur` = dernier numéro de séquence déjà reçu (0 au départ).
-    LireEtat { curseur: u64 },
+    LireEtat {
+        curseur: u64,
+    },
     /// Démarre une session ; le moteur attribue une nouvelle génération.
     Demarrer {
         mode: ModeExecution,
@@ -35,15 +37,23 @@ pub enum RequeteIhm {
         fournisseurs: Vec<Fournisseur>,
     },
     /// Arrête la session et sélectionne un mode sans le démarrer (modes de test).
-    Arreter { mode: ModeExecution },
-    SauvegarderParametrages { parametrages: Parametrages },
+    Arreter {
+        mode: ModeExecution,
+    },
+    SauvegarderParametrages {
+        parametrages: Parametrages,
+    },
     /// Choisit les notifications Telegram ; appliqué aussitôt et enregistré dans `config.toml`.
-    ChoisirNotifications { notifications: ChoixNotifications },
+    ChoisirNotifications {
+        notifications: ChoixNotifications,
+    },
     /// Envoie aussitôt un message Telegram de test, quel que soit le choix des notifications ;
     /// la réponse indique si l'API Telegram l'a accepté.
     TesterTelegram,
     /// Liste un dossier de la machine du moteur ; vide = son dossier de travail.
-    ListerDossier { chemin: String },
+    ListerDossier {
+        chemin: String,
+    },
     /// L'IHM annonce sa fermeture.
     FermetureIhm,
 }
@@ -335,12 +345,22 @@ mod tests {
         };
         assert!(matches!(
             aller_retour(&resultat),
-            ReponseMoteur::Resultat { succes: true, generation: Some(4), .. }
+            ReponseMoteur::Resultat {
+                succes: true,
+                generation: Some(4),
+                ..
+            }
         ));
         // Champ ajouté après coup : absent = valeur par défaut.
         let ancien: ReponseMoteur =
             serde_json::from_str(r#"{"Resultat":{"succes":false,"message":"x"}}"#).unwrap();
-        assert!(matches!(ancien, ReponseMoteur::Resultat { generation: None, .. }));
+        assert!(matches!(
+            ancien,
+            ReponseMoteur::Resultat {
+                generation: None,
+                ..
+            }
+        ));
 
         let dossier = ReponseMoteur::ContenuDossier(ContenuDossier {
             chemin: "/home".to_string(),
@@ -350,6 +370,8 @@ mod tests {
             tronque: false,
             erreur: None,
         });
-        assert!(matches!(aller_retour(&dossier), ReponseMoteur::ContenuDossier(c) if c.dossiers == ["pi"]));
+        assert!(
+            matches!(aller_retour(&dossier), ReponseMoteur::ContenuDossier(c) if c.dossiers == ["pi"])
+        );
     }
 }

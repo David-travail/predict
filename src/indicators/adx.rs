@@ -114,7 +114,11 @@ fn calculer_series(bougies: &[Bougie], periode: usize) -> Option<SeriesAdx> {
 // API historique conservée ; le moteur utilise `calculer_adx_detaille`.
 #[allow(dead_code)]
 pub fn calculer_adx(bougies: &[Bougie], periode: usize) -> Option<f64> {
-    calculer_series(bougies, periode)?.adx.last().copied().flatten()
+    calculer_series(bougies, periode)?
+        .adx
+        .last()
+        .copied()
+        .flatten()
 }
 
 /// Calcule l'ADX, les DI, le dernier croisement DI+/DI− et la pente de l'ADX.
@@ -151,9 +155,8 @@ pub fn calculer_adx_detaille(bougies: &[Bougie], periode: usize) -> Option<Mesur
     }
 
     let adx_en_hausse = n > BOUGIES_PENTE_ADX
-        && (n - 1 - BOUGIES_PENTE_ADX..n - 1).all(|i| {
-            matches!((series.adx[i], series.adx[i + 1]), (Some(a), Some(b)) if b > a)
-        });
+        && (n - 1 - BOUGIES_PENTE_ADX..n - 1)
+            .all(|i| matches!((series.adx[i], series.adx[i + 1]), (Some(a), Some(b)) if b > a));
 
     Some(MesureAdx {
         adx,
@@ -238,7 +241,10 @@ mod tests {
     fn aucun_croisement_sur_une_hausse_pure() {
         let bougies = hausse_puis_baisse(30, 0);
         let mesure = calculer_adx_detaille(&bougies, 5).unwrap();
-        assert!(!matches!(mesure.croisement, Some((DirectionAlerte::Baisse, _))));
+        assert!(!matches!(
+            mesure.croisement,
+            Some((DirectionAlerte::Baisse, _))
+        ));
     }
 
     #[test]

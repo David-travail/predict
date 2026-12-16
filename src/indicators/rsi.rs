@@ -56,7 +56,9 @@ mod tests {
 
     #[test]
     fn alternance_reguliere_proche_de_50() {
-        let prix: Vec<f64> = (0..60).map(|i| if i % 2 == 0 { 10.0 } else { 11.0 }).collect();
+        let prix: Vec<f64> = (0..60)
+            .map(|i| if i % 2 == 0 { 10.0 } else { 11.0 })
+            .collect();
         let rsi = calculer_rsi(&prix, 14).unwrap();
         assert!((rsi - 50.0).abs() < 5.0, "{rsi}");
     }

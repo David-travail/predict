@@ -307,7 +307,10 @@ mod tests {
     #[test]
     fn agrege_ohlc_par_moyenne_et_volume_par_somme() {
         let fournisseurs = [Fournisseur::Binance, Fournisseur::Kraken];
-        let mut agregateur = Agregateur::nouveau(ExigencesSources::uniformes(&fournisseurs), Duration::from_secs(5));
+        let mut agregateur = Agregateur::nouveau(
+            ExigencesSources::uniformes(&fournisseurs),
+            Duration::from_secs(5),
+        );
 
         assert!(
             agregateur
@@ -346,7 +349,10 @@ mod tests {
             Fournisseur::Kraken,
             Fournisseur::Coinbase,
         ];
-        let mut agregateur = Agregateur::nouveau(ExigencesSources::uniformes(&fournisseurs), Duration::from_millis(30));
+        let mut agregateur = Agregateur::nouveau(
+            ExigencesSources::uniformes(&fournisseurs),
+            Duration::from_millis(30),
+        );
         let ouverture = 1_700_000_000_000;
 
         assert!(
@@ -373,7 +379,11 @@ mod tests {
         let mut agregateur = Agregateur::nouveau(exigences.clone(), Duration::from_secs(5));
         let ouverture = 1_700_000_000_000;
         // Une bougie Binance de cette paire est ignorée ; celle de Kraken suffit.
-        assert!(agregateur.recevoir(bougie(Fournisseur::Binance, ouverture, 100.0)).is_none());
+        assert!(
+            agregateur
+                .recevoir(bougie(Fournisseur::Binance, ouverture, 100.0))
+                .is_none()
+        );
         let agregee = agregateur
             .recevoir(bougie(Fournisseur::Kraken, ouverture, 120.0))
             .unwrap();
@@ -392,7 +402,8 @@ mod tests {
 
     #[test]
     fn le_minimum_est_borne_par_les_plateformes_attendues() {
-        let mut exigences = ExigencesSources::uniformes(&[Fournisseur::Binance, Fournisseur::Kraken]);
+        let mut exigences =
+            ExigencesSources::uniformes(&[Fournisseur::Binance, Fournisseur::Kraken]);
         exigences.definir("PAXGEUR", &[Fournisseur::Kraken], 2);
         assert_eq!(exigences.pour("paxgeur").1, 1);
         assert_eq!(exigences.pour("BTCEUR").1, 2);

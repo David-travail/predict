@@ -36,10 +36,18 @@ pub fn detecter_pivots(bougies: &[Bougie], fenetre: usize) -> Vec<Pivot> {
         let apres = &bougies[i + 1..=i + fenetre];
         let b = &bougies[i];
         if avant.iter().all(|x| b.haut > x.haut) && apres.iter().all(|x| b.haut >= x.haut) {
-            pivots.push(Pivot { indice: i, prix: b.haut, nature: TypePivot::Haut });
+            pivots.push(Pivot {
+                indice: i,
+                prix: b.haut,
+                nature: TypePivot::Haut,
+            });
         }
         if avant.iter().all(|x| b.bas < x.bas) && apres.iter().all(|x| b.bas <= x.bas) {
-            pivots.push(Pivot { indice: i, prix: b.bas, nature: TypePivot::Bas });
+            pivots.push(Pivot {
+                indice: i,
+                prix: b.bas,
+                nature: TypePivot::Bas,
+            });
         }
     }
     pivots
@@ -64,13 +72,24 @@ mod tests {
     #[test]
     fn trouve_sommet_et_creux_confirmes() {
         // Sommet à l'indice 5 (20), creux à l'indice 10 (5).
-        let clotures = [10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 17.0, 14.0, 11.0, 8.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0];
+        let clotures = [
+            10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 17.0, 14.0, 11.0, 8.0, 5.0, 7.0, 9.0, 11.0, 13.0,
+            15.0,
+        ];
         let pivots = detecter_pivots(&serie(&clotures), 3);
         assert_eq!(
             pivots,
             vec![
-                Pivot { indice: 5, prix: 21.0, nature: TypePivot::Haut },
-                Pivot { indice: 10, prix: 4.0, nature: TypePivot::Bas },
+                Pivot {
+                    indice: 5,
+                    prix: 21.0,
+                    nature: TypePivot::Haut
+                },
+                Pivot {
+                    indice: 10,
+                    prix: 4.0,
+                    nature: TypePivot::Bas
+                },
             ]
         );
     }

@@ -131,7 +131,11 @@ enum Integration {
 
 impl SuiviLecture {
     fn integrer(&mut self, etat: &EtatMoteur) -> Integration {
-        if self.instance.is_some_and(|instance| instance != etat.instance) && self.curseur != 0 {
+        if self
+            .instance
+            .is_some_and(|instance| instance != etat.instance)
+            && self.curseur != 0
+        {
             // Nouveau moteur : ses numéros de séquence repartent de 1.
             self.instance = Some(etat.instance);
             self.curseur = 0;
@@ -231,7 +235,10 @@ mod tests {
         ));
         assert_eq!(suivi.curseur, 2);
         // Le moteur a redémarré : on relit depuis le début.
-        assert!(matches!(suivi.integrer(&etat(2, &[7], false)), Integration::Relire));
+        assert!(matches!(
+            suivi.integrer(&etat(2, &[7], false)),
+            Integration::Relire
+        ));
         assert_eq!(suivi.curseur, 0);
         assert!(matches!(
             suivi.integrer(&etat(2, &[1], false)),

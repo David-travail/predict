@@ -107,7 +107,12 @@ pub fn calculer_tendance(
 /// Entrées : mode, mesures ADX, seuil et tendance de fond.
 /// Sortie : `seuil` : ADX ≥ seuil ; `di` : DI dominant dans le sens de la tendance ;
 /// `pente` : ADX en hausse sur 3 bougies.
-pub fn critere_adx(mode: ModeAdx, mesure: Option<&MesureAdx>, seuil: f64, tendance: Tendance) -> bool {
+pub fn critere_adx(
+    mode: ModeAdx,
+    mesure: Option<&MesureAdx>,
+    seuil: f64,
+    tendance: Tendance,
+) -> bool {
     let Some(m) = mesure else { return false };
     match mode {
         ModeAdx::Seuil => m.adx >= seuil,
@@ -166,7 +171,11 @@ pub fn signaux_precoces(
 /// Entrées : bougies (dernière = bougie analysée), stratégie de la paire et présence d'un
 /// volume (une paire calculée n'en a pas : le critère volume est alors ignoré).
 /// Sortie : tendance, critères de confirmation, score, RSI et signaux précoces.
-pub fn analyser(serie: &[Bougie], strategie: &ConfigurationStrategie, volume_disponible: bool) -> Option<AnalyseBougie> {
+pub fn analyser(
+    serie: &[Bougie],
+    strategie: &ConfigurationStrategie,
+    volume_disponible: bool,
+) -> Option<AnalyseBougie> {
     let bougie = serie.last()?;
     let tendance = calculer_tendance(serie, bougie, strategie);
     let adx = calculer_adx_detaille(serie, strategie.adx.periode as usize);
@@ -186,7 +195,11 @@ pub fn analyser(serie: &[Bougie], strategie: &ConfigurationStrategie, volume_dis
         strategie.volume.multiplicateur,
     );
     // Sans volume, le critère est neutralisé pour que le score reste comparable.
-    let volume_valide = if volume_disponible { cassure_volume } else { true };
+    let volume_valide = if volume_disponible {
+        cassure_volume
+    } else {
+        true
+    };
 
     let technique = AnalyseTechnique {
         tendance,
@@ -200,7 +213,8 @@ pub fn analyser(serie: &[Bougie], strategie: &ConfigurationStrategie, volume_dis
     let clotures: Vec<f64> = serie.iter().map(|b| b.cloture).collect();
     let rsi = calculer_rsi(&clotures, strategie.detection.periode_rsi as usize);
     let signaux = signaux_precoces(serie, strategie, adx.as_ref());
-    let confirmation = DirectionAlerte::depuis_tendance(tendance).filter(|_| adx_valide && volume_valide);
+    let confirmation =
+        DirectionAlerte::depuis_tendance(tendance).filter(|_| adx_valide && volume_valide);
 
     Some(AnalyseBougie {
         tendance,
@@ -237,10 +251,30 @@ mod tests {
             croisement: None,
             adx_en_hausse: true,
         };
-        assert!(!critere_adx(ModeAdx::Seuil, Some(&m), 22.0, Tendance::Baissiere));
-        assert!(critere_adx(ModeAdx::Di, Some(&m), 22.0, Tendance::Baissiere));
-        assert!(!critere_adx(ModeAdx::Di, Some(&m), 22.0, Tendance::Haussiere));
-        assert!(critere_adx(ModeAdx::Pente, Some(&m), 22.0, Tendance::Neutre));
+        assert!(!critere_adx(
+            ModeAdx::Seuil,
+            Some(&m),
+            22.0,
+            Tendance::Baissiere
+        ));
+        assert!(critere_adx(
+            ModeAdx::Di,
+            Some(&m),
+            22.0,
+            Tendance::Baissiere
+        ));
+        assert!(!critere_adx(
+            ModeAdx::Di,
+            Some(&m),
+            22.0,
+            Tendance::Haussiere
+        ));
+        assert!(critere_adx(
+            ModeAdx::Pente,
+            Some(&m),
+            22.0,
+            Tendance::Neutre
+        ));
         assert!(!critere_adx(ModeAdx::Pente, None, 22.0, Tendance::Neutre));
     }
 
@@ -255,8 +289,14 @@ mod tests {
             .filter(|s| s.direction == DirectionAlerte::Baisse)
             .map(|s| s.signal)
             .collect();
-        assert!(baissiers.contains(&SignalPrecoce::EcartExtreme), "{baissiers:?}");
-        assert!(baissiers.contains(&SignalPrecoce::CroisementDi), "{baissiers:?}");
+        assert!(
+            baissiers.contains(&SignalPrecoce::EcartExtreme),
+            "{baissiers:?}"
+        );
+        assert!(
+            baissiers.contains(&SignalPrecoce::CroisementDi),
+            "{baissiers:?}"
+        );
         // La tendance de fond reste haussière : pas encore de confirmation baissière.
         assert_ne!(analyse.confirmation, Some(DirectionAlerte::Baisse));
         assert!(analyse.rsi.unwrap() < 30.0);

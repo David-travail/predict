@@ -53,14 +53,14 @@ pub fn normaliser_adresse(saisie: &str) -> Result<String, String> {
     };
     let hote_valide = !hote.is_empty()
         && hote.len() <= 253
-        && hote
-            .split('.')
-            .all(|partie| {
-                !partie.is_empty()
-                    && !partie.starts_with('-')
-                    && !partie.ends_with('-')
-                    && partie.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-            });
+        && hote.split('.').all(|partie| {
+            !partie.is_empty()
+                && !partie.starts_with('-')
+                && !partie.ends_with('-')
+                && partie
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
     if !hote_valide {
         return Err(format!(
             "Adresse invalide : « {saisie} ». Exemples : 192.168.1.10:8765, raspberrypi.local"
@@ -157,9 +157,18 @@ mod tests {
 
     #[test]
     fn complete_et_valide_les_adresses() {
-        assert_eq!(normaliser_adresse(" 192.168.1.10 ").unwrap(), "192.168.1.10:8765");
-        assert_eq!(normaliser_adresse("192.168.1.10:9000").unwrap(), "192.168.1.10:9000");
-        assert_eq!(normaliser_adresse("raspberrypi.local").unwrap(), "raspberrypi.local:8765");
+        assert_eq!(
+            normaliser_adresse(" 192.168.1.10 ").unwrap(),
+            "192.168.1.10:8765"
+        );
+        assert_eq!(
+            normaliser_adresse("192.168.1.10:9000").unwrap(),
+            "192.168.1.10:9000"
+        );
+        assert_eq!(
+            normaliser_adresse("raspberrypi.local").unwrap(),
+            "raspberrypi.local:8765"
+        );
         assert_eq!(normaliser_adresse("pi-5:8765").unwrap(), "pi-5:8765");
         assert_eq!(normaliser_adresse("::1").unwrap(), "[::1]:8765");
         assert_eq!(normaliser_adresse("[::1]:9000").unwrap(), "[::1]:9000");
@@ -190,7 +199,14 @@ mod tests {
         serveurs.utiliser("10.0.0.5:8765");
         assert_eq!(serveurs.recents.len(), SERVEURS_MAX);
         assert_eq!(serveurs.recents[0], "10.0.0.5:8765");
-        assert_eq!(serveurs.recents.iter().filter(|a| *a == "10.0.0.5:8765").count(), 1);
+        assert_eq!(
+            serveurs
+                .recents
+                .iter()
+                .filter(|a| *a == "10.0.0.5:8765")
+                .count(),
+            1
+        );
         serveurs.oublier("10.0.0.5:8765");
         assert_eq!(serveurs.serveur_lancement(), Some("10.0.0.11:8765"));
 

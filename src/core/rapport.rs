@@ -91,11 +91,17 @@ fn retournements_majeurs(clotures: &[f64], seuil: f64) -> Vec<Extreme> {
                     bas = i;
                 }
                 if c <= clotures[haut] * (1.0 - x) {
-                    extremes.push(Extreme { indice: haut, sens: DirectionAlerte::Baisse });
+                    extremes.push(Extreme {
+                        indice: haut,
+                        sens: DirectionAlerte::Baisse,
+                    });
                     sens = Some(DirectionAlerte::Baisse);
                     bas = i;
                 } else if c >= clotures[bas] * (1.0 + x) {
-                    extremes.push(Extreme { indice: bas, sens: DirectionAlerte::Hausse });
+                    extremes.push(Extreme {
+                        indice: bas,
+                        sens: DirectionAlerte::Hausse,
+                    });
                     sens = Some(DirectionAlerte::Hausse);
                     haut = i;
                 }
@@ -104,7 +110,10 @@ fn retournements_majeurs(clotures: &[f64], seuil: f64) -> Vec<Extreme> {
                 if c > clotures[haut] {
                     haut = i;
                 } else if c <= clotures[haut] * (1.0 - x) {
-                    extremes.push(Extreme { indice: haut, sens: DirectionAlerte::Baisse });
+                    extremes.push(Extreme {
+                        indice: haut,
+                        sens: DirectionAlerte::Baisse,
+                    });
                     sens = Some(DirectionAlerte::Baisse);
                     bas = i;
                 }
@@ -113,7 +122,10 @@ fn retournements_majeurs(clotures: &[f64], seuil: f64) -> Vec<Extreme> {
                 if c < clotures[bas] {
                     bas = i;
                 } else if c >= clotures[bas] * (1.0 + x) {
-                    extremes.push(Extreme { indice: bas, sens: DirectionAlerte::Hausse });
+                    extremes.push(Extreme {
+                        indice: bas,
+                        sens: DirectionAlerte::Hausse,
+                    });
                     sens = Some(DirectionAlerte::Hausse);
                     haut = i;
                 }
@@ -125,7 +137,13 @@ fn retournements_majeurs(clotures: &[f64], seuil: f64) -> Vec<Extreme> {
 
 /// Mouvement d'au moins `seuil` % dans `sens` dans les `horizon` bougies après `i` ?
 /// `None` si l'horizon dépasse la fin des données.
-fn suivie_d_un_mouvement(clotures: &[f64], i: usize, sens: DirectionAlerte, seuil: f64, horizon: usize) -> Option<bool> {
+fn suivie_d_un_mouvement(
+    clotures: &[f64],
+    i: usize,
+    sens: DirectionAlerte,
+    seuil: f64,
+    horizon: usize,
+) -> Option<bool> {
     let x = seuil / 100.0;
     let fin = i + horizon;
     let suite = &clotures[i + 1..clotures.len().min(fin + 1)];
@@ -199,15 +217,25 @@ pub fn rediger(
             extremes.len()
         );
         for (k, extreme) in extremes.iter().enumerate() {
-            let debut = if k == 0 { 0 } else { extremes[k - 1].indice + 1 };
+            let debut = if k == 0 {
+                0
+            } else {
+                extremes[k - 1].indice + 1
+            };
             let fin = extremes.get(k + 1).map_or(points.len() - 1, |e| e.indice);
             let p = &points[extreme.indice];
             let _ = write!(
                 t,
                 "  {} {} {:>12} :",
                 p.instant.format("%Y-%m-%d"),
-                if extreme.sens == DirectionAlerte::Baisse { "sommet" } else { "creux " },
-                format!("{:.6}", p.cloture).trim_end_matches('0').trim_end_matches('.')
+                if extreme.sens == DirectionAlerte::Baisse {
+                    "sommet"
+                } else {
+                    "creux "
+                },
+                format!("{:.6}", p.cloture)
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
             );
             for mesure in Mesure::TOUTES {
                 let premiere = (debut..=fin).find(|&i| mesure.atteinte(&points[i], extreme.sens));
@@ -215,7 +243,8 @@ pub fn rediger(
                     Some(i) => {
                         let delai = i as i64 - extreme.indice as i64;
                         let variation = (points[i].cloture / p.cloture - 1.0) * 100.0;
-                        let _ = write!(t, "  {} {delai:+} b. ({variation:+.1} %)", mesure.libelle());
+                        let _ =
+                            write!(t, "  {} {delai:+} b. ({variation:+.1} %)", mesure.libelle());
                         let d = bilan.detectes.entry(mesure).or_default();
                         d.0 += 1;
                         d.1 += delai;
@@ -262,14 +291,24 @@ pub fn rediger(
     let _ = writeln!(
         t,
         "{:<9} {:>5}  {:<36}  {:<36}  {:<36}",
-        "", "", "détect. délai var. | alertes fausses", "détect. délai var. | alertes fausses", "détect. délai var. | alertes fausses"
+        "",
+        "",
+        "détect. délai var. | alertes fausses",
+        "détect. délai var. | alertes fausses",
+        "détect. délai var. | alertes fausses"
     );
     for (symbole, bilan) in &bilans {
         let _ = write!(t, "{symbole:<9} {:>5}", bilan.retournements);
         for mesure in Mesure::TOUTES {
             let (n, delais, variations) = bilan.detectes.get(&mesure).copied().unwrap_or_default();
             let (alertes, fausses) = bilan.alertes.get(&mesure).copied().unwrap_or_default();
-            let moyenne = |somme: f64| if n == 0 { "–".to_string() } else { format!("{:+.1}", somme / n as f64) };
+            let moyenne = |somme: f64| {
+                if n == 0 {
+                    "–".to_string()
+                } else {
+                    format!("{:+.1}", somme / n as f64)
+                }
+            };
             let cellule = format!(
                 "{n}/{} {:>6} {:>6}% | {alertes} {fausses}",
                 bilan.retournements,
@@ -296,9 +335,18 @@ mod tests {
         assert_eq!(
             e,
             vec![
-                Extreme { indice: 0, sens: DirectionAlerte::Hausse },
-                Extreme { indice: 2, sens: DirectionAlerte::Baisse },
-                Extreme { indice: 4, sens: DirectionAlerte::Hausse },
+                Extreme {
+                    indice: 0,
+                    sens: DirectionAlerte::Hausse
+                },
+                Extreme {
+                    indice: 2,
+                    sens: DirectionAlerte::Baisse
+                },
+                Extreme {
+                    indice: 4,
+                    sens: DirectionAlerte::Hausse
+                },
             ]
         );
         assert!(retournements_majeurs(&[100.0, 105.0, 98.0], 20.0).is_empty());
@@ -307,9 +355,18 @@ mod tests {
     #[test]
     fn alerte_juste_fausse_ou_non_evaluable() {
         let c = [100.0, 95.0, 90.0, 79.0, 85.0];
-        assert_eq!(suivie_d_un_mouvement(&c, 0, DirectionAlerte::Baisse, 20.0, 3), Some(true));
-        assert_eq!(suivie_d_un_mouvement(&c, 0, DirectionAlerte::Baisse, 20.0, 2), Some(false));
-        assert_eq!(suivie_d_un_mouvement(&c, 3, DirectionAlerte::Hausse, 20.0, 5), None);
+        assert_eq!(
+            suivie_d_un_mouvement(&c, 0, DirectionAlerte::Baisse, 20.0, 3),
+            Some(true)
+        );
+        assert_eq!(
+            suivie_d_un_mouvement(&c, 0, DirectionAlerte::Baisse, 20.0, 2),
+            Some(false)
+        );
+        assert_eq!(
+            suivie_d_un_mouvement(&c, 3, DirectionAlerte::Hausse, 20.0, 5),
+            None
+        );
     }
 
     #[test]
@@ -321,7 +378,11 @@ mod tests {
             .map(|(i, &c)| PointRapport {
                 instant: Utc.timestamp_opt(i as i64 * 86_400, 0).unwrap(),
                 cloture: c,
-                niveau: if i == 3 { NiveauAlerte::Vigilance } else { NiveauAlerte::Calme },
+                niveau: if i == 3 {
+                    NiveauAlerte::Vigilance
+                } else {
+                    NiveauAlerte::Calme
+                },
                 direction: (i == 3).then_some(DirectionAlerte::Baisse),
                 generale: None,
                 nouveau: i == 3,

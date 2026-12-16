@@ -15,11 +15,11 @@ mod ui;
 use crate::config::{ConfigurationApplication, Parametrages};
 use crate::core::detection::{AnalyseBougie, analyser};
 use crate::core::messages::{AlertePaire, message_generale, message_paire};
+use crate::core::modeles::Bougie;
 use crate::core::modeles::{DirectionAlerte, TypePaire};
 use crate::core::niveaux::{EtatAlertes, NiveauAlerte, NiveauPaire};
 use crate::core::rapport::{self, CollecteRapport, PointRapport};
 use crate::core::synthetiques::{combiner, construire_historique, reconstruire_par_produit};
-use crate::core::modeles::Bougie;
 use crate::data::rest::{telecharger_bougies_periode, telecharger_plage_bougies};
 use crate::data::simulation::{generer_historique_fictif, simuler_flux_temps_reel};
 use crate::data::sources::{
@@ -327,8 +327,7 @@ fn executer(_avec_arguments: bool) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Runtime::new()?;
     let notificateur_telegram = if arguments.local || arguments.console || arguments.serve {
         let _runtime_guard = runtime.enter();
-        configuration_telegram(&config)
-            .map(|canal| canal.demarrer(config.telegram.notifications))
+        configuration_telegram(&config).map(|canal| canal.demarrer(config.telegram.notifications))
     } else {
         None
     };
@@ -388,7 +387,10 @@ fn executer(_avec_arguments: bool) -> Result<(), Box<dyn std::error::Error>> {
             intervalle_ihm,
         );
         // Si l'IHM est passée sur un moteur distant, lui annoncer la fermeture.
-        let derniere = adresse_partagee.lock().map(|a| a.clone()).unwrap_or_default();
+        let derniere = adresse_partagee
+            .lock()
+            .map(|a| a.clone())
+            .unwrap_or_default();
         if derniere != adresse {
             client::annoncer_fermeture(&runtime, &derniere);
         }
@@ -490,7 +492,10 @@ fn executer(_avec_arguments: bool) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Commande de démarrage du moteur au lancement : temps réel, génération 0.
-fn demarrage_initial(config: &ConfigurationApplication, parametrages: &Parametrages) -> CommandeMoteur {
+fn demarrage_initial(
+    config: &ConfigurationApplication,
+    parametrages: &Parametrages,
+) -> CommandeMoteur {
     CommandeMoteur::Demarrer {
         generation: 0,
         mode: ModeExecution::TempsReel,
@@ -504,7 +509,10 @@ fn demarrage_initial(config: &ConfigurationApplication, parametrages: &Parametra
 }
 
 /// État de départ du serveur, cohérent avec `demarrage_initial`.
-fn etat_initial(config: &ConfigurationApplication, parametrages: &Parametrages) -> ipc::EtatInitial {
+fn etat_initial(
+    config: &ConfigurationApplication,
+    parametrages: &Parametrages,
+) -> ipc::EtatInitial {
     ipc::EtatInitial {
         symboles: config.paires.toutes(),
         parametrages: parametrages.clone(),
@@ -567,7 +575,9 @@ fn notifier_arret_moteur(
     };
     runtime.block_on(async {
         if let Err(erreur) = notificateur
-            .notifier(TypeNotification::Arret, "🛑 Moteur arrêté.".into()).await {
+            .notifier(TypeNotification::Arret, "🛑 Moteur arrêté.".into())
+            .await
+        {
             error!("Impossible d'ajouter la notification d'arrêt Telegram : {erreur}");
             return;
         }
@@ -875,13 +885,22 @@ impl Contexte {
                     "Aucune plateforme cochée ne fournit {symbole} : cochez {possibles}."
                 ));
             }
-            exigences.definir(symbole, &choisis, self.config.paires.sources_min_de(symbole));
+            exigences.definir(
+                symbole,
+                &choisis,
+                self.config.paires.sources_min_de(symbole),
+            );
             fournisseurs_par_paire.insert(symbole.to_uppercase(), choisis);
         }
         if let Ok(mut sources) = self.sources_paires.lock() {
             *sources = fournisseurs_par_paire
                 .iter()
-                .map(|(s, f)| (s.clone(), f.iter().map(|f| f.libelle().to_string()).collect()))
+                .map(|(s, f)| {
+                    (
+                        s.clone(),
+                        f.iter().map(|f| f.libelle().to_string()).collect(),
+                    )
+                })
                 .collect();
         }
 
@@ -1171,13 +1190,21 @@ impl Contexte {
         fin_ms: i64,
     ) -> Result<(Vec<Bougie>, Vec<Bougie>, Option<String>), String> {
         let unite = &self.parametrages.resoudre(symbole).unite_temps;
-        let direct = telecharger_periode_binance(symbole, unite, debut_ms, fin_ms, self.delai_reseau()).await;
+        let direct =
+            telecharger_periode_binance(symbole, unite, debut_ms, fin_ms, self.delai_reseau())
+                .await;
         let erreur = match direct {
-            Ok((prechauffage, plage)) if !plage.is_empty() => return Ok((prechauffage, plage, None)),
+            Ok((prechauffage, plage)) if !plage.is_empty() => {
+                return Ok((prechauffage, plage, None));
+            }
             Ok(_) => format!("aucune donnée Binance pour {symbole}"),
             Err(erreur) => erreur,
         };
-        let Some(base) = symbole.to_uppercase().strip_suffix("EUR").map(str::to_string) else {
+        let Some(base) = symbole
+            .to_uppercase()
+            .strip_suffix("EUR")
+            .map(str::to_string)
+        else {
             return Err(erreur);
         };
         if base == "BTC" || base.is_empty() {
@@ -1195,12 +1222,16 @@ impl Contexte {
                 .map_err(|e| format!("{erreur} ; reconstruction impossible : {e}"))?;
         let plage = reconstruire_par_produit(symbole, &plage_a, &plage_p);
         if plage.is_empty() {
-            return Err(format!("{erreur} ; reconstruction par {actif} × BTCEUR vide"));
+            return Err(format!(
+                "{erreur} ; reconstruction par {actif} × BTCEUR vide"
+            ));
         }
         Ok((
             reconstruire_par_produit(symbole, &pre_a, &pre_p),
             plage,
-            Some(format!("{symbole} reconstruite par {actif} × BTCEUR (Binance)")),
+            Some(format!(
+                "{symbole} reconstruite par {actif} × BTCEUR (Binance)"
+            )),
         ))
     }
 
@@ -1230,7 +1261,8 @@ impl Contexte {
                 i + 1,
                 reelles.len()
             ));
-            let (prechauffage, plage, note) = self.telecharger_binance(symbole, debut_ms, fin_ms).await?;
+            let (prechauffage, plage, note) =
+                self.telecharger_binance(symbole, debut_ms, fin_ms).await?;
             if plage.is_empty() {
                 return Err(format!(
                     "Aucune donnée Binance pour {symbole} du {debut} au {fin}"
@@ -1302,7 +1334,8 @@ impl Contexte {
         let nom = std::path::Path::new(chemin)
             .file_stem()
             .map_or("fichier".into(), |n| n.to_string_lossy().into_owned());
-        self.rejouer(historiques, bougies, chemin, &format!("rapport_{nom}.txt")).await
+        self.rejouer(historiques, bougies, chemin, &format!("rapport_{nom}.txt"))
+            .await
     }
 
     /// Analyse les bougies dans l'ordre chronologique, toutes paires confondues, puis écrit
@@ -1346,7 +1379,9 @@ impl Contexte {
                 Ok(()) => {
                     let _ = self.tx_statut.send((
                         self.generation,
-                        NotificationMoteur::Info(format!("📄 Rapport écrit dans {fichier_rapport}")),
+                        NotificationMoteur::Info(format!(
+                            "📄 Rapport écrit dans {fichier_rapport}"
+                        )),
                     ));
                 }
                 Err(e) => self.erreur(format!("Écriture de '{fichier_rapport}' impossible : {e}")),
@@ -1381,14 +1416,26 @@ impl Contexte {
     /// Sortie : `true` si tous les signaux ont été envoyés, `false` si l'IHM est fermée.
     async fn publier_dernieres(&self, historiques: &Historiques) -> bool {
         for (symbole, historique) in historiques {
-            let Some(derniere) = historique.last() else { continue };
+            let Some(derniere) = historique.last() else {
+                continue;
+            };
             let synthetique = self.config.paires.est_synthetique(symbole);
-            let Some(analyse) = analyser(historique, self.parametrages.resoudre(symbole), !synthetique)
-            else {
+            let Some(analyse) = analyser(
+                historique,
+                self.parametrages.resoudre(symbole),
+                !synthetique,
+            ) else {
                 continue;
             };
             let infos = self.infos_signal(symbole, false).await;
-            let signal = construire_signal(historique, derniere, &analyse, infos, self.generation, false);
+            let signal = construire_signal(
+                historique,
+                derniere,
+                &analyse,
+                infos,
+                self.generation,
+                false,
+            );
             if self.tx_ui.send(signal).await.is_err() {
                 return false;
             }
@@ -1409,7 +1456,10 @@ impl Contexte {
         for (symbole, historique) in historiques {
             let strategie = self.parametrages.resoudre(symbole);
             let synthetique = self.config.paires.est_synthetique(symbole);
-            let debut = historique.len().saturating_sub(Self::BOUGIES_AMORCAGE).max(1);
+            let debut = historique
+                .len()
+                .saturating_sub(Self::BOUGIES_AMORCAGE)
+                .max(1);
             for fin in debut..=historique.len() {
                 if let Some(analyse) = analyser(&historique[..fin], strategie, !synthetique) {
                     alertes.paire(symbole).evaluer(
@@ -1421,7 +1471,11 @@ impl Contexte {
             }
         }
         let familles = self.familles_de(historiques);
-        alertes.evaluer_generale(&familles, self.config.alertes.min_paires_diffusion, self.recence());
+        alertes.evaluer_generale(
+            &familles,
+            self.config.alertes.min_paires_diffusion,
+            self.recence(),
+        );
     }
 
     /// Famille de chaque paire de la session.
@@ -1444,7 +1498,10 @@ impl Contexte {
         let niveau = alertes.niveau_affiche(symbole, self.recence());
         InfosSignal {
             niveau,
-            tendance_confirmee: alertes.paires.get(symbole).and_then(|p| p.tendance_confirmee),
+            tendance_confirmee: alertes
+                .paires
+                .get(symbole)
+                .and_then(|p| p.tendance_confirmee),
             generale: alertes.generale,
             famille: self.config.paires.type_de(symbole),
             synthetique: self.config.paires.est_synthetique(symbole),
@@ -1461,7 +1518,11 @@ impl Contexte {
     ///
     /// Entrées : historiques des paires réelles, et sélection éventuelle (backtest) : une paire
     /// calculée absente de la sélection est ignorée.
-    fn ajouter_synthetiques(&self, historiques: &mut Historiques, selection: Option<&HashSet<String>>) {
+    fn ajouter_synthetiques(
+        &self,
+        historiques: &mut Historiques,
+        selection: Option<&HashSet<String>>,
+    ) {
         for (symbole, definition) in &self.config.paires.synthetiques {
             if selection.is_some_and(|s| !s.contains(symbole)) {
                 continue;
@@ -1472,8 +1533,14 @@ impl Contexte {
             ) else {
                 continue;
             };
-            let unite_n = &self.parametrages.resoudre(&definition.numerateur).unite_temps;
-            let unite_d = &self.parametrages.resoudre(&definition.denominateur).unite_temps;
+            let unite_n = &self
+                .parametrages
+                .resoudre(&definition.numerateur)
+                .unite_temps;
+            let unite_d = &self
+                .parametrages
+                .resoudre(&definition.denominateur)
+                .unite_temps;
             if unite_n != unite_d {
                 let message = format!(
                     "{symbole} ignorée : {} ({unite_n}) et {} ({unite_d}) n'ont pas la même période",
@@ -1495,9 +1562,15 @@ impl Contexte {
     ///
     /// Entrées : historiques et bougie réelle reçue (ouverte ou clôturée).
     /// Sortie : bougies calculées à analyser ensuite (clôturées une seule fois).
-    async fn bougies_synthetiques(&self, historiques: &Historiques, bougie: &Bougie) -> Vec<Bougie> {
+    async fn bougies_synthetiques(
+        &self,
+        historiques: &Historiques,
+        bougie: &Bougie,
+    ) -> Vec<Bougie> {
         let symbole = bougie.symbole.to_uppercase();
-        if self.config.paires.synthetiques.is_empty() || self.config.paires.est_synthetique(&symbole) {
+        if self.config.paires.synthetiques.is_empty()
+            || self.config.paires.est_synthetique(&symbole)
+        {
             return Vec::new();
         }
         let mut courantes = self.courantes.lock().await;
@@ -1508,18 +1581,31 @@ impl Contexte {
             if !numerateur && definition.denominateur != symbole {
                 continue;
             }
-            let Some(historique) = historiques.get(synthetique) else { continue };
-            let autre = if numerateur { &definition.denominateur } else { &definition.numerateur };
-            let meme_heure = |b: &&Bougie| b.instant_ouverture == bougie.instant_ouverture;
-            let Some(autre_bougie) = courantes
-                .get(autre)
-                .filter(meme_heure)
-                .or_else(|| historiques.get(autre).and_then(|h| h.last()).filter(meme_heure))
-            else {
+            let Some(historique) = historiques.get(synthetique) else {
                 continue;
             };
-            let (n, d) = if numerateur { (bougie, autre_bougie) } else { (autre_bougie, bougie) };
-            let Some(combinee) = combiner(synthetique, n, d) else { continue };
+            let autre = if numerateur {
+                &definition.denominateur
+            } else {
+                &definition.numerateur
+            };
+            let meme_heure = |b: &&Bougie| b.instant_ouverture == bougie.instant_ouverture;
+            let Some(autre_bougie) = courantes.get(autre).filter(meme_heure).or_else(|| {
+                historiques
+                    .get(autre)
+                    .and_then(|h| h.last())
+                    .filter(meme_heure)
+            }) else {
+                continue;
+            };
+            let (n, d) = if numerateur {
+                (bougie, autre_bougie)
+            } else {
+                (autre_bougie, bougie)
+            };
+            let Some(combinee) = combiner(synthetique, n, d) else {
+                continue;
+            };
             // Une heure déjà clôturée pour la paire calculée n'est plus traitée.
             if historique
                 .last()
@@ -1545,7 +1631,8 @@ impl Contexte {
         let synthetiques = self.bougies_synthetiques(historiques, &bougie).await;
         let resultat = self.analyser_et_publier(historiques, bougie, rejeu).await?;
         for synthetique in synthetiques {
-            self.analyser_et_publier(historiques, synthetique, rejeu).await?;
+            self.analyser_et_publier(historiques, synthetique, rejeu)
+                .await?;
         }
         Some(resultat)
     }
@@ -1592,8 +1679,11 @@ impl Contexte {
                 &analyse.signaux,
                 strategie.detection.min_signaux_precoces as usize,
             );
-            let (generale, generale_a_notifier) =
-                alertes.evaluer_generale(&familles, self.config.alertes.min_paires_diffusion, recence);
+            let (generale, generale_a_notifier) = alertes.evaluer_generale(
+                &familles,
+                self.config.alertes.min_paires_diffusion,
+                recence,
+            );
             nouvelle_alerte = a_notifier;
             let horodatage = horodatage(&bougie, rejeu);
 

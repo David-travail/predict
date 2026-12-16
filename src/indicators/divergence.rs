@@ -1,7 +1,7 @@
 //! Divergence RSI : le prix fait un nouvel extrême pivot que le RSI ne confirme pas.
 
 use crate::core::modeles::{Bougie, DirectionAlerte};
-use crate::indicators::pivots::{TypePivot, deux_derniers, detecter_pivots};
+use crate::indicators::pivots::{TypePivot, detecter_pivots, deux_derniers};
 use crate::indicators::rsi::serie_rsi;
 
 /// Divergence en cours sur la dernière bougie.
@@ -66,7 +66,9 @@ mod tests {
         let mut c: Vec<f64> = (0..20).map(|i| 10.0 + i as f64 * 2.0).collect(); // → 48
         c.push(50.0);
         c.extend([46.0, 42.0, 40.0, 41.0, 42.0]);
-        c.extend([43.0, 44.0, 44.5, 45.0, 45.5, 46.0, 46.5, 47.0, 47.5, 48.0, 49.0, 50.0, 51.0, 52.0]);
+        c.extend([
+            43.0, 44.0, 44.5, 45.0, 45.5, 46.0, 46.5, 47.0, 47.5, 48.0, 49.0, 50.0, 51.0, 52.0,
+        ]);
         c.extend([50.0, 48.0, 47.0]);
         c
     }
@@ -84,7 +86,10 @@ mod tests {
         let mut clotures = sommets_divergents();
         clotures.extend([46.0, 45.0, 44.0, 43.0, 42.5, 42.0, 41.5, 41.0]);
         let bougies = serie(&clotures);
-        assert!(detecter_divergence(&bougies, 5, 3, 5).is_none_or(|d| d.direction != DirectionAlerte::Baisse));
+        assert!(
+            detecter_divergence(&bougies, 5, 3, 5)
+                .is_none_or(|d| d.direction != DirectionAlerte::Baisse)
+        );
     }
 
     #[test]

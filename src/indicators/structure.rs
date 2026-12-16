@@ -2,7 +2,7 @@
 //! baisse, plus haut pour une hausse).
 
 use crate::core::modeles::{Bougie, DirectionAlerte};
-use crate::indicators::pivots::{TypePivot, deux_derniers, detecter_pivots};
+use crate::indicators::pivots::{TypePivot, detecter_pivots, deux_derniers};
 
 /// Résultat de l'analyse de structure sur la dernière bougie.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,7 +64,8 @@ mod tests {
     fn cassure_baissiere_sous_le_dernier_creux() {
         // Hausse, sommet 30, creux 20, sommet plus bas 26, puis chute sous 20.
         let clotures = [
-            10.0, 15.0, 20.0, 25.0, 30.0, 27.0, 24.0, 21.0, 22.0, 24.0, 26.0, 24.0, 22.0, 21.0, 18.0,
+            10.0, 15.0, 20.0, 25.0, 30.0, 27.0, 24.0, 21.0, 22.0, 24.0, 26.0, 24.0, 22.0, 21.0,
+            18.0,
         ];
         let cassure = detecter_cassure(&serie(&clotures), 2).unwrap();
         assert_eq!(cassure.direction, DirectionAlerte::Baisse);
@@ -74,7 +75,10 @@ mod tests {
 
     #[test]
     fn cassure_haussiere_au_dessus_du_dernier_sommet() {
-        let clotures = [30.0, 25.0, 20.0, 15.0, 10.0, 13.0, 16.0, 19.0, 18.0, 16.0, 14.0, 16.0, 18.0, 19.0, 22.0];
+        let clotures = [
+            30.0, 25.0, 20.0, 15.0, 10.0, 13.0, 16.0, 19.0, 18.0, 16.0, 14.0, 16.0, 18.0, 19.0,
+            22.0,
+        ];
         let cassure = detecter_cassure(&serie(&clotures), 2).unwrap();
         assert_eq!(cassure.direction, DirectionAlerte::Hausse);
         assert_eq!(cassure.niveau, 20.0);
@@ -82,7 +86,9 @@ mod tests {
 
     #[test]
     fn pas_de_cassure_dans_le_range() {
-        let clotures = [10.0, 15.0, 20.0, 15.0, 10.0, 15.0, 20.0, 15.0, 10.0, 15.0, 16.0];
+        let clotures = [
+            10.0, 15.0, 20.0, 15.0, 10.0, 15.0, 20.0, 15.0, 10.0, 15.0, 16.0,
+        ];
         assert!(detecter_cassure(&serie(&clotures), 2).is_none());
         assert!(detecter_cassure(&[], 2).is_none());
         assert!(detecter_cassure(&serie(&[10.0, 11.0]), 2).is_none());

@@ -103,7 +103,10 @@ impl ChoixNotifications {
         let contenu = fs::read_to_string(chemin)
             .map_err(|erreur| format!("Impossible de lire '{}': {erreur}", chemin.display()))?;
         let nouveau = self.inserer_dans(&contenu).map_err(|erreur| {
-            format!("Erreur de parsing TOML dans '{}': {erreur}", chemin.display())
+            format!(
+                "Erreur de parsing TOML dans '{}': {erreur}",
+                chemin.display()
+            )
         })?;
         let temporaire = chemin.with_extension("toml.tmp");
         fs::write(&temporaire, nouveau)?;
@@ -137,7 +140,10 @@ impl ChoixNotifications {
             ("trend_recovery", self.reprise),
         ] {
             // Remplace la valeur en gardant le commentaire éventuel de la ligne.
-            match notifications.get_mut(cle).and_then(toml_edit::Item::as_value_mut) {
+            match notifications
+                .get_mut(cle)
+                .and_then(toml_edit::Item::as_value_mut)
+            {
                 Some(existante) => {
                     let decor = existante.decor().clone();
                     *existante = toml_edit::Value::from(valeur);
@@ -276,7 +282,11 @@ impl ConfigurationPaires {
     /// Sortie : intersection, dans l'ordre des plateformes choisies.
     pub fn fournisseurs_de(&self, symbole: &str, choisis: &[Fournisseur]) -> Vec<Fournisseur> {
         match self.sources.get(&symbole.to_uppercase()) {
-            Some(autorises) => choisis.iter().copied().filter(|f| autorises.contains(f)).collect(),
+            Some(autorises) => choisis
+                .iter()
+                .copied()
+                .filter(|f| autorises.contains(f))
+                .collect(),
             None => choisis.to_vec(),
         }
     }
@@ -361,7 +371,10 @@ impl ConfigurationPaires {
         }
         for (symbole, minimum) in &self.sources_min {
             if !(1..=3).contains(minimum) {
-                return Err(format!("'pairs.sources_min.{symbole}' doit être compris entre 1 et 3").into());
+                return Err(format!(
+                    "'pairs.sources_min.{symbole}' doit être compris entre 1 et 3"
+                )
+                .into());
             }
         }
         Ok(())
@@ -379,7 +392,9 @@ pub struct ConfigurationAlertes {
 
 impl Default for ConfigurationAlertes {
     fn default() -> Self {
-        Self { min_paires_diffusion: 3 }
+        Self {
+            min_paires_diffusion: 3,
+        }
     }
 }
 
@@ -593,11 +608,13 @@ impl ConfigurationApplication {
 
         let chemin = dossier.join(".telegram.toml");
         if chemin.is_file() {
-            let contenu = fs::read_to_string(&chemin).map_err(|erreur| {
-                format!("Impossible de lire '{}': {erreur}", chemin.display())
-            })?;
+            let contenu = fs::read_to_string(&chemin)
+                .map_err(|erreur| format!("Impossible de lire '{}': {erreur}", chemin.display()))?;
             let secrets: FichierSecrets = toml::from_str(&contenu).map_err(|erreur| {
-                format!("Erreur de parsing TOML dans '{}': {erreur}", chemin.display())
+                format!(
+                    "Erreur de parsing TOML dans '{}': {erreur}",
+                    chemin.display()
+                )
             })?;
             if !secrets.telegram.jeton_bot.trim().is_empty() {
                 self.telegram.jeton_bot = secrets.telegram.jeton_bot;
@@ -727,14 +744,23 @@ impl ConfigurationStrategie {
             ("pivot_fenetre", d.fenetre_pivot, 1, 50),
             ("ecart_periode", d.periode_ecart, 2, 200),
             ("divergence_validite", d.validite, 1, 200),
-            ("min_signaux_precoces", d.min_signaux_precoces, 1, NOMBRE_SIGNAUX_PRECOCES),
+            (
+                "min_signaux_precoces",
+                d.min_signaux_precoces,
+                1,
+                NOMBRE_SIGNAUX_PRECOCES,
+            ),
         ] {
             if !(min..=max).contains(&valeur) {
-                return Err(format!("'{chemin}.{cle}' doit être compris entre {min} et {max}").into());
+                return Err(
+                    format!("'{chemin}.{cle}' doit être compris entre {min} et {max}").into(),
+                );
             }
         }
         if !(0.1..=20.0).contains(&d.multiplicateur_ecart) {
-            return Err(format!("'{chemin}.ecart_atr_mult' doit être compris entre 0,1 et 20").into());
+            return Err(
+                format!("'{chemin}.ecart_atr_mult' doit être compris entre 0,1 et 20").into(),
+            );
         }
         Ok(())
     }
