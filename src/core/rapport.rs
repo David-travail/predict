@@ -192,8 +192,10 @@ pub fn rediger(
     let _ = writeln!(
         t,
         "Délai : bougies entre l'extrême et la première alerte du niveau dans le sens du mouvement,\n\
-         entre l'extrême précédent et le suivant (négatif = alerte avant l'extrême).\n\
-         Variation subie : écart entre la clôture à l'alerte et l'extrême.\n\
+         au plus {horizon} bougies avant l'extrême (et après le précédent), jusqu'à l'extrême suivant\n\
+         (négatif = alerte avant l'extrême).\n\
+         Variation subie : mouvement déjà fait depuis l'extrême à la clôture de l'alerte, compté dans\n\
+         le sens du retournement (positif = le prix est déjà parti, négatif = alerte en avance).\n\
          Fausse alerte : alerte non suivie d'un mouvement d'au moins {seuil} % dans les {horizon} bougies.\n"
     );
 
@@ -217,11 +219,13 @@ pub fn rediger(
             extremes.len()
         );
         for (k, extreme) in extremes.iter().enumerate() {
-            let debut = if k == 0 {
+            // Anticipation limitée à l'horizon : une alerte plus ancienne ne vise pas cet extrême.
+            let precedent = if k == 0 {
                 0
             } else {
                 extremes[k - 1].indice + 1
             };
+            let debut = precedent.max(extreme.indice.saturating_sub(horizon));
             let fin = extremes.get(k + 1).map_or(points.len() - 1, |e| e.indice);
             let p = &points[extreme.indice];
             let _ = write!(
@@ -242,7 +246,12 @@ pub fn rediger(
                 match premiere {
                     Some(i) => {
                         let delai = i as i64 - extreme.indice as i64;
-                        let variation = (points[i].cloture / p.cloture - 1.0) * 100.0;
+                        // Part du mouvement déjà faite à l'alerte, comptée dans son sens.
+                        let ecart = (points[i].cloture / p.cloture - 1.0) * 100.0;
+                        let variation = match extreme.sens {
+                            DirectionAlerte::Baisse => -ecart,
+                            DirectionAlerte::Hausse => ecart,
+                        };
                         let _ =
                             write!(t, "  {} {delai:+} b. ({variation:+.1} %)", mesure.libelle());
                         let d = bilan.detectes.entry(mesure).or_default();
@@ -392,7 +401,7 @@ mod tests {
         collecte.paires.insert("BTCEUR".into(), points);
         let texte = rediger(&collecte, &BTreeMap::new(), "test", 20.0, 3);
         assert!(texte.contains("sommet"), "{texte}");
-        assert!(texte.contains("Vigilance +1 b. (-6.7 %)"), "{texte}");
+        assert!(texte.contains("Vigilance +1 b. (+6.7 %)"), "{texte}");
         assert!(texte.contains("BTCEUR"));
     }
 }

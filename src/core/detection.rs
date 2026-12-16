@@ -194,12 +194,9 @@ pub fn analyser(
         periode_volume,
         strategie.volume.multiplicateur,
     );
-    // Sans volume, le critère est neutralisé pour que le score reste comparable.
-    let volume_valide = if volume_disponible {
-        cassure_volume
-    } else {
-        true
-    };
+    // Sans volume (paire calculée), le critère ne rapporte rien au score : une paire calculée
+    // plafonne à 70 et ne déclenche pas d'alerte de score. La confirmation s'en passe.
+    let volume_valide = volume_disponible && cassure_volume;
 
     let technique = AnalyseTechnique {
         tendance,
@@ -213,14 +210,14 @@ pub fn analyser(
     let clotures: Vec<f64> = serie.iter().map(|b| b.cloture).collect();
     let rsi = calculer_rsi(&clotures, strategie.detection.periode_rsi as usize);
     let signaux = signaux_precoces(serie, strategie, adx.as_ref());
-    let confirmation =
-        DirectionAlerte::depuis_tendance(tendance).filter(|_| adx_valide && volume_valide);
+    let confirmation = DirectionAlerte::depuis_tendance(tendance)
+        .filter(|_| adx_valide && (volume_valide || !volume_disponible));
 
     Some(AnalyseBougie {
         tendance,
         adx,
         adx_valide,
-        volume_valide: volume_disponible && cassure_volume,
+        volume_valide,
         ratio_volume: if volume_disponible { ratio_volume } else { 0.0 },
         score,
         est_alerte,
@@ -311,6 +308,10 @@ mod tests {
         assert!(analyse.signaux.is_empty());
         assert!(!analyse.volume_valide);
         assert_eq!(analyse.ratio_volume, 0.0);
+        // Hausse régulière : tendance et ADX confirment sans volume, mais le score plafonne à 70.
+        assert_eq!(analyse.confirmation, Some(DirectionAlerte::Hausse));
+        assert_eq!(analyse.score, 70);
+        assert!(!analyse.est_alerte);
         assert!(analyser(&[], &s, true).is_none());
     }
 }
