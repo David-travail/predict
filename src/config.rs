@@ -1489,4 +1489,104 @@ mod tests {
             vec![Fournisseur::Binance, Fournisseur::Binance];
         assert!(configuration.valider().is_err());
     }
+
+    #[test]
+    fn une_ancienne_configuration_sans_familles_garde_ses_paires_en_exposition() {
+        let configuration = ConfigurationApplication::depuis_toml(toml_exemple()).unwrap();
+        let paires = &configuration.paires;
+        assert_eq!(paires.toutes(), vec!["BTCUSDT", "ETHUSDT"]);
+        assert_eq!(paires.type_de("btcusdt"), TypePaire::Exposition);
+        assert!(!paires.est_synthetique("ETHUSDT"));
+        assert_eq!(paires.sources_min_de("BTCUSDT"), SOURCES_MIN_DEFAUT);
+        assert_eq!(configuration.alertes.min_paires_diffusion, 3);
+        assert_eq!(
+            configuration.strategie.detection,
+            ConfigurationDetection::default()
+        );
+    }
+
+    #[test]
+    fn la_configuration_reelle_declare_familles_sources_et_paires_calculees() {
+        let configuration =
+            ConfigurationApplication::depuis_toml(include_str!("../config.toml")).unwrap();
+        let paires = &configuration.paires;
+        assert_eq!(paires.type_de("PAXGEUR"), TypePaire::Refuge);
+        assert_eq!(paires.type_de("ETHBTC"), TypePaire::Rotation);
+        assert_eq!(paires.type_de("PAXGBTC"), TypePaire::Refuge);
+        assert_eq!(paires.type_de("BTCEUR"), TypePaire::Exposition);
+        assert!(paires.est_synthetique("SOLBTC"));
+        assert!(paires.toutes().contains(&"XRPBTC".to_string()));
+        let toutes = [
+            Fournisseur::Binance,
+            Fournisseur::Kraken,
+            Fournisseur::Coinbase,
+        ];
+        assert_eq!(
+            paires.fournisseurs_de("paxgeur", &toutes),
+            vec![Fournisseur::Kraken]
+        );
+        assert_eq!(paires.fournisseurs_de("BTCEUR", &toutes), toutes.to_vec());
+        // Kraken décoché dans l'IHM : PAXGEUR n'a plus aucune plateforme.
+        assert!(
+            paires
+                .fournisseurs_de("PAXGEUR", &[Fournisseur::Binance])
+                .is_empty()
+        );
+        assert_eq!(paires.sources_min_de("PAXGEUR"), 1);
+    }
+
+    #[test]
+    fn rejette_une_paire_calculee_incoherente() {
+        let base = toml_exemple();
+        let avec = |synthetique: &str| format!("{base}\n{synthetique}");
+
+        // Correcte, en minuscules : normalisée puis acceptée.
+        let correcte = ConfigurationApplication::depuis_toml(&avec(
+            "[pairs.synthetiques.ethbtc]\nnumerateur = \"ethusdt\"\ndenominateur = \"btcusdt\"",
+        ))
+        .unwrap();
+        assert_eq!(correcte.paires.type_de("ETHBTC"), TypePaire::Rotation);
+
+        // Composante non surveillée.
+        let erreur = ConfigurationApplication::depuis_toml(&avec(
+            "[pairs.synthetiques.SOLBTC]\nnumerateur = \"SOLUSDT\"\ndenominateur = \"BTCUSDT\"",
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(erreur.contains("SOLUSDT"), "{erreur}");
+
+        // Même symbole qu'une paire réelle.
+        assert!(
+            ConfigurationApplication::depuis_toml(&avec(
+                "[pairs.synthetiques.ETHUSDT]\nnumerateur = \"ETHUSDT\"\ndenominateur = \"BTCUSDT\"",
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn un_fichier_parametres_sans_reglages_de_detection_reste_lisible() {
+        let texte = r#"
+            [defaut]
+            timeframe = "1d"
+            min_score_alert = 85
+            ema_period = 200
+            use_supertrend = true
+            supertrend_period = 10
+            supertrend_multiplier = 3.5
+            adx_period = 14
+            adx_min_threshold = 28.0
+            volume_sma_period = 20
+            volume_multiplier = 1.5
+        "#;
+        let p = Parametrages::depuis_toml(texte).unwrap();
+        assert_eq!(p.generique.detection, ConfigurationDetection::default());
+        assert_eq!(p.generique.detection.adx_mode, ModeAdx::Seuil);
+
+        let avec_mode = format!("{texte}\nadx_mode = \"pente\"\nrsi_period = 21\n");
+        let p = Parametrages::depuis_toml(&avec_mode).unwrap();
+        assert_eq!(p.generique.detection.adx_mode, ModeAdx::Pente);
+        assert_eq!(p.generique.detection.periode_rsi, 21);
+        assert!(Parametrages::depuis_toml(&format!("{texte}\nrsi_period = 1\n")).is_err());
+    }
 }
