@@ -143,12 +143,11 @@ pub fn signaux_precoces(
     if let Some(cassure) = detecter_cassure(serie, d.fenetre_pivot as usize) {
         ajouter(SignalPrecoce::Structure, cassure.direction);
     }
-    if let Some(ecart) = calculer_ecart(serie, d.periode_ecart as usize, d.multiplicateur_ecart) {
-        for direction in [DirectionAlerte::Baisse, DirectionAlerte::Hausse] {
-            if ecart.franchi(direction) {
-                ajouter(SignalPrecoce::EcartExtreme, direction);
-            }
-        }
+    // Un seul sens par bougie : celui du mouvement parti de l'extrême le plus récent.
+    if let Some(sens) = calculer_ecart(serie, d.periode_ecart as usize, d.multiplicateur_ecart)
+        .and_then(|ecart| ecart.sens())
+    {
+        ajouter(SignalPrecoce::EcartExtreme, sens);
     }
     if let Some(divergence) = detecter_divergence(
         serie,
@@ -170,7 +169,9 @@ pub fn signaux_precoces(
 ///
 /// Entrées : bougies (dernière = bougie analysée), stratégie de la paire et présence d'un
 /// volume (une paire calculée n'en a pas : le critère volume est alors ignoré).
-/// Sortie : tendance, critères de confirmation, score, RSI et signaux précoces.
+/// Sortie : tendance, critères de confirmation, score, RSI et signaux précoces. Avec le critère
+/// volume désactivé (`volume_actif = false`), la confirmation s'en passe et le score le compte
+/// comme acquis ; sans volume (paire calculée) et critère actif, le score plafonne à 70.
 pub fn analyser(
     serie: &[Bougie],
     strategie: &ConfigurationStrategie,
@@ -197,13 +198,15 @@ pub fn analyser(
     // Sans volume (paire calculée), le critère ne rapporte rien au score : une paire calculée
     // plafonne à 70 et ne déclenche pas d'alerte de score. La confirmation s'en passe.
     let volume_valide = volume_disponible && cassure_volume;
+    let volume_exige = volume_disponible && strategie.volume.actif;
 
     let technique = AnalyseTechnique {
         tendance,
         valeur_adx: adx.map_or(0.0, |m| m.adx),
         adx_valide,
         moyenne_volume: calculer_sma(&volumes, periode_volume).unwrap_or(0.0),
-        volume_valide,
+        // Critère désactivé : compté comme acquis, pour que le score suive la confirmation.
+        volume_valide: volume_valide || !strategie.volume.actif,
     };
     let (score, est_alerte) = calculer_score(&technique, strategie.score_min_alerte.min(100) as u8);
 
@@ -211,7 +214,7 @@ pub fn analyser(
     let rsi = calculer_rsi(&clotures, strategie.detection.periode_rsi as usize);
     let signaux = signaux_precoces(serie, strategie, adx.as_ref());
     let confirmation = DirectionAlerte::depuis_tendance(tendance)
-        .filter(|_| adx_valide && (volume_valide || !volume_disponible));
+        .filter(|_| adx_valide && (volume_valide || !volume_exige));
 
     Some(AnalyseBougie {
         tendance,
@@ -279,7 +282,10 @@ mod tests {
     fn chute_apres_une_longue_hausse_donne_des_signaux_baissiers() {
         let mut clotures: Vec<f64> = (0..230).map(|i| 100.0 + i as f64).collect();
         clotures.extend((1..=8).map(|i| 329.0 - 4.0 * i as f64));
-        let analyse = analyser(&serie(&clotures), &strategie(), true).unwrap();
+        // EMA 200 : la tendance de fond reste haussière pendant la chute.
+        let mut s = strategie();
+        s.filtre_macro.periode_ema = 200;
+        let analyse = analyser(&serie(&clotures), &s, true).unwrap();
         let baissiers: Vec<_> = analyse
             .signaux
             .iter()
@@ -297,6 +303,26 @@ mod tests {
         // La tendance de fond reste haussière : pas encore de confirmation baissière.
         assert_ne!(analyse.confirmation, Some(DirectionAlerte::Baisse));
         assert!(analyse.rsi.unwrap() < 30.0);
+        // Avec l'EMA 50 (réglage par défaut), la même chute est déjà confirmée.
+        let rapide = analyser(&serie(&clotures), &strategie(), true).unwrap();
+        assert_eq!(rapide.confirmation, Some(DirectionAlerte::Baisse));
+    }
+
+    #[test]
+    fn volume_desactive_ne_bloque_plus_la_confirmation() {
+        let clotures: Vec<f64> = (0..230).map(|i| 100.0 + i as f64).collect();
+        let mut s = strategie();
+        // Volume constant : jamais de cassure.
+        s.volume.actif = true;
+        let avec = analyser(&serie(&clotures), &s, true).unwrap();
+        assert!(!avec.volume_valide);
+        assert_eq!(avec.confirmation, None);
+        assert_eq!(avec.score, 70);
+        s.volume.actif = false;
+        let sans = analyser(&serie(&clotures), &s, true).unwrap();
+        assert_eq!(sans.confirmation, Some(DirectionAlerte::Hausse));
+        assert_eq!(sans.score, 100);
+        assert!(sans.est_alerte);
     }
 
     #[test]
@@ -304,6 +330,7 @@ mod tests {
         let clotures: Vec<f64> = (0..230).map(|i| 100.0 + i as f64).collect();
         let mut s = strategie();
         s.detection.actifs = false;
+        s.volume.actif = true;
         let analyse = analyser(&serie(&clotures), &s, false).unwrap();
         assert!(analyse.signaux.is_empty());
         assert!(!analyse.volume_valide);

@@ -30,6 +30,9 @@ pub struct ConfigurationApplication {
     /// Réglages communs à toutes les paires pour les niveaux d'alerte (`[alertes]`).
     #[serde(default)]
     pub alertes: ConfigurationAlertes,
+    /// Rapport de backtest : frais, jeux de réglages comparés, périodes (`[backtest]`).
+    #[serde(default)]
+    pub backtest: ConfigurationBacktest,
     /// Blocs de paires (`[groups.<nom>]`), chacun avec son paramétrage optionnel.
     #[serde(rename = "groups", default)]
     pub groupes: BTreeMap<String, ConfigurationGroupe>,
@@ -51,7 +54,8 @@ pub struct ConfigurationTelegram {
 
 /// Types de notifications Telegram à envoyer (section `[telegram.notifications]`).
 ///
-/// Absent du fichier : tout est envoyé.
+/// Absent du fichier : tout est envoyé, sauf les niveaux précoces (⚠️ vigilance et 🟠 vigilance
+/// générale), que le backtest ne distingue pas du hasard : ils restent dans l'IHM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChoixNotifications {
@@ -67,13 +71,13 @@ pub struct ChoixNotifications {
     /// 🔴 Retournement à la baisse confirmé, en temps réel.
     #[serde(rename = "trend_reversal")]
     pub retournements: bool,
-    /// ⚠️ Vigilance : retournement probable à la baisse sur une paire.
+    /// ⚠️ Vigilance (et 🔵 reprise possible) sur une paire : information, désactivée par défaut.
     #[serde(rename = "trend_warning")]
     pub vigilance: bool,
-    /// 🟠 Vigilance générale : le marché entier bascule.
+    /// 🟠 Vigilance générale : le marché entier bascule ; désactivée par défaut.
     #[serde(rename = "trend_warning_global")]
     pub vigilance_generale: bool,
-    /// 🔵 Reprise : vigilance ou retournement à la hausse.
+    /// 🔵 Reprise confirmée : retournement à la hausse.
     #[serde(rename = "trend_recovery")]
     pub reprise: bool,
 }
@@ -85,8 +89,8 @@ impl Default for ChoixNotifications {
             arret: true,
             presence_ihm: true,
             retournements: true,
-            vigilance: true,
-            vigilance_generale: true,
+            vigilance: false,
+            vigilance_generale: false,
             reprise: true,
         }
     }
@@ -398,6 +402,68 @@ impl Default for ConfigurationAlertes {
     }
 }
 
+/// Réglages du rapport de backtest (section `[backtest]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigurationBacktest {
+    /// Frais par ordre (en %) de la simulation sortie/retour ; le premier est la référence.
+    pub frais_pourcent: Vec<f64>,
+    /// Jeux de réglages comparés au réglage en cours : `ancien` (EMA 200, Supertrend ×3,5,
+    /// ADX 28, volume ×1,5), `nouveau` (EMA 50, Supertrend ×3,0, ADX 22, sans volume), ou le
+    /// chemin d'un fichier au format `parametres.toml`.
+    pub comparer: Vec<String>,
+    /// Mouvement minimal (%) d'un retournement majeur et d'une alerte juste.
+    pub seuil_retournement: f64,
+    /// Bougies dans lesquelles ce mouvement doit survenir pour qu'une alerte soit juste.
+    pub horizon: usize,
+    /// Début de la seconde période du découpage (`AAAA-MM-JJ`), pour repérer le surajustement.
+    pub debut_seconde_periode: String,
+}
+
+impl Default for ConfigurationBacktest {
+    fn default() -> Self {
+        Self {
+            frais_pourcent: vec![0.25, 0.5, 1.0],
+            comparer: vec!["ancien".into(), "nouveau".into()],
+            seuil_retournement: 20.0,
+            horizon: 30,
+            debut_seconde_periode: "2024-01-01".into(),
+        }
+    }
+}
+
+impl ConfigurationBacktest {
+    /// Valide les valeurs.
+    ///
+    /// Sortie : `Ok(())`, ou un message qui nomme la clé fautive.
+    fn valider(&self) -> Result<(), Box<dyn Error>> {
+        if self.frais_pourcent.is_empty()
+            || self.frais_pourcent.iter().any(|f| !(0.0..10.0).contains(f))
+        {
+            return Err(
+                "'backtest.frais_pourcent' doit contenir au moins une valeur entre 0 et 10 (%)"
+                    .into(),
+            );
+        }
+        if !(1.0..=90.0).contains(&self.seuil_retournement) {
+            return Err("'backtest.seuil_retournement' doit être compris entre 1 et 90 (%)".into());
+        }
+        if !(1..=1000).contains(&self.horizon) {
+            return Err("'backtest.horizon' doit être compris entre 1 et 1000 bougies".into());
+        }
+        if chrono::NaiveDate::parse_from_str(self.debut_seconde_periode.trim(), "%Y-%m-%d").is_err()
+        {
+            return Err(
+                "'backtest.debut_seconde_periode' doit être une date au format AAAA-MM-JJ".into(),
+            );
+        }
+        if self.comparer.iter().any(|j| j.trim().is_empty()) {
+            return Err("'backtest.comparer' ne peut pas contenir de nom vide".into());
+        }
+        Ok(())
+    }
+}
+
 /// Configuration des timeframes (section `[timeframes]`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigurationUnitesTemps {
@@ -537,10 +603,20 @@ pub struct ConfigurationAdx {
 /// Configuration du filtre de volume (section `[strategy.volume]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfigurationVolume {
+    /// Critère volume exigé pour la confirmation (`active`) ; absent : activé, comme avant.
+    #[serde(rename = "active", default = "vrai")]
+    pub actif: bool,
     #[serde(rename = "sma_period")]
     pub periode_moyenne_mobile: u32,
     #[serde(rename = "multiplier")]
     pub multiplicateur: f64,
+}
+
+/// Valeur par défaut des interrupteurs absents des anciens fichiers.
+///
+/// Sortie : `true`.
+fn vrai() -> bool {
+    true
 }
 
 /// Configuration réseau (section `[network]`).
@@ -647,6 +723,7 @@ impl ConfigurationApplication {
         if self.alertes.min_paires_diffusion == 0 {
             return Err("'alertes.min_paires_diffusion' doit être supérieur à 0".into());
         }
+        self.backtest.valider()?;
 
         if self.unites_temps.unite_execution.trim().is_empty() {
             return Err("'timeframes.execution' ne peut pas être vide".into());
@@ -693,7 +770,84 @@ impl ConfigurationApplication {
     }
 }
 
+/// Réglage de confirmation de référence, pour comparer des jeux en backtest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReglageConfirmation {
+    /// Réglage d'origine : EMA 200, Supertrend 10 ×3,5, ADX 14 ≥ 28, volume > 1,5 × SMA 20.
+    Ancien,
+    /// Réglage révisé le 20/12/2026 : EMA 50, Supertrend 10 ×3,0, ADX 14 ≥ 22, sans volume.
+    Nouveau,
+}
+
+impl ReglageConfirmation {
+    /// Réglage nommé dans `[backtest] comparer`.
+    ///
+    /// Entrée : nom (`ancien` ou `nouveau`, casse ignorée).
+    /// Sortie : réglage, ou `None` pour un autre nom (chemin de fichier).
+    pub fn depuis_nom(nom: &str) -> Option<Self> {
+        match nom.trim().to_lowercase().as_str() {
+            "ancien" => Some(Self::Ancien),
+            "nouveau" => Some(Self::Nouveau),
+            _ => None,
+        }
+    }
+
+    /// Applique ce réglage de confirmation à une stratégie, sans toucher au reste (période,
+    /// détection précoce).
+    ///
+    /// Entrée : stratégie de départ.
+    /// Sortie : stratégie modifiée.
+    pub fn appliquer(self, mut s: ConfigurationStrategie) -> ConfigurationStrategie {
+        let (ema, multiplicateur, seuil, volume) = match self {
+            Self::Ancien => (200, 3.5, 28.0, true),
+            Self::Nouveau => (50, 3.0, 22.0, false),
+        };
+        s.filtre_macro.periode_ema = ema;
+        s.filtre_macro.utiliser_supertrend = true;
+        s.filtre_macro.periode_supertrend = 10;
+        s.filtre_macro.multiplicateur_supertrend = multiplicateur;
+        s.adx.periode = 14;
+        s.adx.seuil_minimal = seuil;
+        s.detection.adx_mode = ModeAdx::Seuil;
+        s.volume.actif = volume;
+        s.volume.periode_moyenne_mobile = 20;
+        s.volume.multiplicateur = 1.5;
+        s
+    }
+}
+
 impl ConfigurationStrategie {
+    /// Résumé des critères de confirmation, pour les messages et le rapport.
+    ///
+    /// Entrées : stratégie et présence d'un volume sur la paire.
+    /// Sortie : texte court (ex. « EMA 50 + Supertrend ×3.0 + ADX ≥ 22 (volume ignoré) »).
+    pub fn resume_confirmation(&self, volume_disponible: bool) -> String {
+        let f = &self.filtre_macro;
+        let mut texte = format!("EMA {}", f.periode_ema);
+        if f.utiliser_supertrend {
+            texte.push_str(&format!(
+                " + Supertrend ×{:.1}",
+                f.multiplicateur_supertrend
+            ));
+        }
+        texte.push_str(&match self.detection.adx_mode {
+            ModeAdx::Seuil => format!(" + ADX ≥ {:.0}", self.adx.seuil_minimal),
+            ModeAdx::Di => " + DI dominant".to_string(),
+            ModeAdx::Pente => " + ADX en hausse".to_string(),
+        });
+        if !volume_disponible {
+            texte.push_str(" (sans volume : paire calculée)");
+        } else if self.volume.actif {
+            texte.push_str(&format!(
+                " + volume > {:.1}× SMA",
+                self.volume.multiplicateur
+            ));
+        } else {
+            texte.push_str(" (volume ignoré)");
+        }
+        texte
+    }
+
     /// Valide les valeurs ; `chemin` préfixe les messages (ex. `strategy`, `groups.alts.strategy`).
     ///
     /// Entrée : chemin de cette stratégie dans la configuration.
@@ -821,6 +975,9 @@ struct ReglageIndicateurs {
     supertrend_multiplier: f64,
     adx_period: u32,
     adx_min_threshold: f64,
+    /// Absent (ancien fichier) : critère volume activé, comme avant.
+    #[serde(default = "vrai")]
+    volume_actif: bool,
     volume_sma_period: u32,
     volume_multiplier: f64,
     #[serde(default = "detection_defaut_actifs")]
@@ -877,6 +1034,7 @@ impl From<ConfigurationStrategie> for ReglageIndicateurs {
             supertrend_multiplier: s.filtre_macro.multiplicateur_supertrend,
             adx_period: s.adx.periode,
             adx_min_threshold: s.adx.seuil_minimal,
+            volume_actif: s.volume.actif,
             volume_sma_period: s.volume.periode_moyenne_mobile,
             volume_multiplier: s.volume.multiplicateur,
             signaux_precoces_actifs: s.detection.actifs,
@@ -906,6 +1064,7 @@ impl From<ReglageIndicateurs> for ConfigurationStrategie {
                 seuil_minimal: r.adx_min_threshold,
             },
             volume: ConfigurationVolume {
+                actif: r.volume_actif,
                 periode_moyenne_mobile: r.volume_sma_period,
                 multiplicateur: r.volume_multiplier,
             },
@@ -1588,5 +1747,102 @@ mod tests {
         assert_eq!(p.generique.detection.adx_mode, ModeAdx::Pente);
         assert_eq!(p.generique.detection.periode_rsi, 21);
         assert!(Parametrages::depuis_toml(&format!("{texte}\nrsi_period = 1\n")).is_err());
+        // Ancien fichier sans volume_actif : le critère volume reste exigé, comme avant.
+        assert!(p.generique.volume.actif);
+        let sans_volume = format!("{texte}\nvolume_actif = false\n");
+        let p = Parametrages::depuis_toml(&sans_volume).unwrap();
+        assert!(!p.generique.volume.actif);
+        // Aller-retour : la clé est réécrite.
+        assert!(p.vers_toml().unwrap().contains("volume_actif = false"));
+    }
+
+    #[test]
+    fn nouveaux_reglages_par_defaut_et_ancienne_configuration() {
+        // config.toml et parametres.toml livrés : réglage révisé le 20/12/2026.
+        let config = ConfigurationApplication::depuis_toml(include_str!("../config.toml")).unwrap();
+        let fichier = Parametrages::depuis_toml(include_str!("../parametres.toml")).unwrap();
+        for s in [&config.parametrages().generique, &fichier.generique] {
+            assert_eq!(s.filtre_macro.periode_ema, 50);
+            assert_eq!(s.filtre_macro.multiplicateur_supertrend, 3.0);
+            assert_eq!(s.adx.seuil_minimal, 22.0);
+            assert!(!s.volume.actif);
+            assert_eq!(s.unite_temps, "1d");
+        }
+        assert!(
+            fichier.paires.is_empty(),
+            "toutes les paires suivent le défaut"
+        );
+        let n = config.telegram.notifications;
+        assert!(n.retournements && n.reprise);
+        assert!(!n.vigilance && !n.vigilance_generale);
+        assert_eq!(config.backtest.comparer, ["ancien", "nouveau"]);
+
+        // Ancienne configuration sans [backtest] ni [strategy.volume] active ni notifications :
+        // volume exigé, niveaux précoces non envoyés, rapport par défaut.
+        let ancienne = ConfigurationApplication::depuis_toml(toml_exemple()).unwrap();
+        assert!(ancienne.strategie.volume.actif);
+        assert_eq!(ancienne.backtest, ConfigurationBacktest::default());
+        let n = ancienne.telegram.notifications;
+        assert!(n.retournements && n.reprise && !n.vigilance && !n.vigilance_generale);
+    }
+
+    #[test]
+    fn valide_la_section_backtest() {
+        let avec = |section: &str| {
+            ConfigurationApplication::depuis_toml(&format!(
+                "{}\n[backtest]\n{section}\n",
+                toml_exemple()
+            ))
+        };
+        assert!(avec("frais_pourcent = [0.1]").is_ok());
+        assert!(avec("frais_pourcent = []").is_err());
+        assert!(avec("frais_pourcent = [-1.0]").is_err());
+        assert!(avec("horizon = 0").is_err());
+        assert!(avec("seuil_retournement = 0.5").is_err());
+        assert!(avec("debut_seconde_periode = \"2024\"").is_err());
+        assert!(avec("comparer = [\"\"]").is_err());
+    }
+
+    #[test]
+    fn reglages_de_reference_ancien_et_nouveau() {
+        let base = ConfigurationApplication::depuis_toml(toml_exemple())
+            .unwrap()
+            .parametrages()
+            .generique;
+        let ancien = ReglageConfirmation::Ancien.appliquer(base.clone());
+        assert_eq!(
+            (
+                ancien.filtre_macro.periode_ema,
+                ancien.adx.seuil_minimal,
+                ancien.volume.actif
+            ),
+            (200, 28.0, true)
+        );
+        assert_eq!(ancien.filtre_macro.multiplicateur_supertrend, 3.5);
+        let nouveau = ReglageConfirmation::depuis_nom(" Nouveau ")
+            .unwrap()
+            .appliquer(base.clone());
+        assert_eq!(
+            (
+                nouveau.filtre_macro.periode_ema,
+                nouveau.adx.seuil_minimal,
+                nouveau.volume.actif
+            ),
+            (50, 22.0, false)
+        );
+        // Le reste (période, détection) est conservé.
+        assert_eq!(nouveau.unite_temps, base.unite_temps);
+        assert_eq!(nouveau.detection.periode_rsi, base.detection.periode_rsi);
+        assert!(ReglageConfirmation::depuis_nom("parametres_test.toml").is_none());
+        assert_eq!(
+            nouveau.resume_confirmation(true),
+            "EMA 50 + Supertrend ×3.0 + ADX ≥ 22 (volume ignoré)"
+        );
+        assert!(
+            ancien
+                .resume_confirmation(true)
+                .ends_with("+ volume > 1.5× SMA")
+        );
+        assert!(ancien.resume_confirmation(false).contains("paire calculée"));
     }
 }

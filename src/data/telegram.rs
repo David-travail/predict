@@ -23,11 +23,11 @@ pub enum TypeNotification {
     PresenceIhm,
     /// 🔴 Retournement à la baisse confirmé.
     Retournement,
-    /// ⚠️ Vigilance à la baisse sur une paire.
+    /// ⚠️ Vigilance sur une paire (ou 🔵 reprise possible) : information, désactivée par défaut.
     Vigilance,
-    /// 🟠 Vigilance générale (marché entier).
+    /// 🟠 Vigilance générale (marché entier) : information, désactivée par défaut.
     VigilanceGenerale,
-    /// 🔵 Reprise : vigilance ou retournement à la hausse.
+    /// 🔵 Reprise confirmée (retournement à la hausse).
     Reprise,
 }
 

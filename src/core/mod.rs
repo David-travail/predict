@@ -3,6 +3,7 @@ pub mod messages;
 #[path = "models.rs"]
 pub mod modeles;
 pub mod niveaux;
+pub mod portefeuille;
 pub mod rapport;
 #[path = "scoring.rs"]
 pub mod scoring;

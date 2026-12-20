@@ -68,13 +68,14 @@ pub fn piste(
             "Tendance changée (tardif mais fiable) : le reste passe à l'abri (EURC ou PAXG).".into()
         }
         (TypePaire::Exposition, DirectionAlerte::Baisse) => {
-            "Retournement probable mais pas acquis.".into()
+            "Information seulement : retournement possible, pas acquis ; attendre 🔴 pour agir."
+                .into()
         }
         (TypePaire::Exposition, DirectionAlerte::Hausse) if confirme => {
             "Signal pour revenir de l'EURC ou de PAXG vers la crypto.".into()
         }
         (TypePaire::Exposition, DirectionAlerte::Hausse) => {
-            "Reprise possible, pas encore acquise.".into()
+            "Information seulement : reprise possible, pas acquise ; attendre 🔵 pour agir.".into()
         }
     }
 }
@@ -89,10 +90,18 @@ pub struct AlertePaire<'a> {
     pub prix: f64,
     pub signaux: &'a [SignalDetection],
     pub rsi: Option<f64>,
+    /// Critères de confirmation de la paire (ex. « EMA 50 + Supertrend ×3.0 + ADX ≥ 22 »).
+    pub criteres: &'a str,
+    /// Heure d'ouverture de la bougie dont le prix affiché est la clôture.
+    pub ouverture: &'a str,
+    /// Heure d'émission de l'alerte (à la clôture de la bougie).
     pub horodatage: &'a str,
 }
 
 /// Message Telegram d'une alerte de paire.
+///
+/// Entrée : données de l'alerte.
+/// Sortie : texte multiligne ; seuls les signaux dans le sens de l'alerte sont cités.
 pub fn message_paire(a: &AlertePaire) -> String {
     let signaux: Vec<&str> = a
         .signaux
@@ -109,10 +118,15 @@ pub fn message_paire(a: &AlertePaire) -> String {
         ),
         format!("Famille : {} · Période : {}", a.famille.libelle(), a.unite),
         format!("Lecture : {}", lecture(a.symbole, a.famille, a.sens)),
-        format!("Prix : {}", formater_prix(a.prix)),
+        format!(
+            "Prix : {} (clôture de la bougie {} ouverte le {})",
+            formater_prix(a.prix),
+            a.unite,
+            a.ouverture
+        ),
     ];
     if a.niveau == NiveauAlerte::Confirme {
-        lignes.push("Confirmation : EMA, Supertrend, ADX et volume réunis".into());
+        lignes.push(format!("Confirmation : {} réunis", a.criteres));
     } else if !signaux.is_empty() {
         lignes.push(format!("Signaux : {}", signaux.join(", ")));
     }
@@ -123,22 +137,25 @@ pub fn message_paire(a: &AlertePaire) -> String {
         "Piste : {}",
         piste(a.symbole, a.famille, a.niveau, a.sens)
     ));
-    lignes.push(format!("Heure : {}", a.horodatage));
+    lignes.push(format!("Émise : {}", a.horodatage));
     lignes.join("\n")
 }
 
 /// Message Telegram de la vigilance générale.
 ///
 /// Entrées : sens, paires en alerte dans ce sens et horodatage.
+/// Sortie : texte multiligne.
 pub fn message_generale(sens: DirectionAlerte, paires: &[String], horodatage: &str) -> String {
     let piste = match sens {
         DirectionAlerte::Baisse => {
-            "Moment logique pour mettre une première partie à l'abri (EURC ou PAXG)."
+            "Information : le backtest n'y trouve pas d'avantage fiable ; attendre 🔴 pour agir."
         }
-        DirectionAlerte::Hausse => "Signal pour commencer à revenir vers la crypto.",
+        DirectionAlerte::Hausse => {
+            "Information : le backtest n'y trouve pas d'avantage fiable ; attendre 🔵 pour agir."
+        }
     };
     format!(
-        "🟠 Vigilance générale {}\nLecture : Le marché bascule à la {}\nPaires en alerte : {}\nPiste : {piste}\nHeure : {horodatage}",
+        "🟠 Vigilance générale {}\nLecture : Le marché bascule à la {}\nPaires en alerte : {}\nPiste : {piste}\nÉmise : {horodatage}",
         sens.libelle(),
         sens.libelle(),
         paires.join(", ")
@@ -214,12 +231,15 @@ mod tests {
             prix: 2345.678,
             signaux: &signaux,
             rsi: Some(38.24),
-            horodatage: "01/12/2026 00:00:00",
+            criteres: "EMA 50 + Supertrend ×3.0 + ADX ≥ 22 (volume ignoré)",
+            ouverture: "30/11/2026 01:00",
+            horodatage: "01/12/2026 01:00:05",
         });
         assert!(m.starts_with("⚠️ Vigilance baisse — ETHEUR"));
         assert!(m.contains("Signaux : Écart extrême\n"));
         assert!(m.contains("RSI : 38.2"));
-        assert!(m.contains("Prix : 2345.68"));
+        assert!(m.contains("Prix : 2345.68 (clôture de la bougie 1d ouverte le 30/11/2026 01:00)"));
+        assert!(!m.contains("Divergence"), "signal de sens opposé non cité");
         assert!(
             message_generale(DirectionAlerte::Baisse, &["BTCEUR".into()], "x")
                 .contains("Le marché bascule à la baisse")

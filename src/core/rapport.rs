@@ -7,10 +7,8 @@ use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-/// Mouvement minimal (en %) d'un retournement majeur et d'une alerte juste.
-pub const SEUIL_RETOURNEMENT_DEFAUT: f64 = 20.0;
-/// Bougies dans lesquelles ce mouvement doit survenir pour qu'une alerte soit juste.
-pub const HORIZON_DEFAUT: usize = 30;
+// Seuil d'un retournement majeur et horizon d'une alerte juste : `[backtest]` de config.toml
+// (défauts 20 % et 30 bougies).
 
 /// État d'une paire sur une bougie clôturée rejouée.
 #[derive(Debug, Clone)]

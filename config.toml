@@ -42,25 +42,38 @@ type = "refuge"
 # Paires d'exposition en vigilance dans le même sens qui déclenchent la vigilance générale.
 min_paires_diffusion = 3
 
-[timeframes]
-execution = "1h"
+# Rapport des modes « période » et « fichier » (rapport_<début>_<fin>.txt).
+[backtest]
+frais_pourcent = [0.25, 0.5, 1.0]   # frais par ordre de la simulation ; le 1er sert de référence
+# Jeux comparés au réglage en cours : ancien (EMA 200, ×3,5, ADX 28, volume ×1,5), nouveau
+# (EMA 50, ×3,0, ADX 22, sans volume), ou chemin d'un fichier au format parametres.toml.
+comparer = ["ancien", "nouveau"]
+seuil_retournement = 20.0           # % d'un retournement majeur et d'une alerte juste
+horizon = 30                        # bougies pour juger une alerte
+debut_seconde_periode = "2024-01-01"  # découpage en deux périodes (surajustement)
 
+[timeframes]
+execution = "1d"
+
+# Confirmation (révisée le 20/12/2026 d'après le backtest 2020-2026 ; anciennes valeurs entre
+# parenthèses, encore sélectionnables par paire dans parametres.toml ou via [backtest] comparer).
 [strategy]
 min_score_alert = 80
 
 [strategy.macro_filter]
-ema_period = 200
+ema_period = 50              # (200) plateau efficace : 40 à 60
 use_supertrend = true
 supertrend_period = 10
-supertrend_multiplier = 3.0
+supertrend_multiplier = 3.0  # (3.5)
 
 [strategy.adx]
 period = 14
-min_threshold = 22.0
+min_threshold = 22.0         # (28) plateau : 18 à 25
 
 [strategy.volume]
+active = false               # (true) critère volume exigé pour la confirmation
 sma_period = 20
-multiplier = 1.2
+multiplier = 1.5             # ignoré si active = false ; alternative : 1.2
 
 # Détection précoce (utilisée en l'absence de parametres.toml, comme le reste de [strategy]).
 [strategy.detection]
@@ -100,10 +113,11 @@ chat_id = ""
 engine_start = true    # « Moteur démarré » à chaque lancement d'un mode
 engine_stop = true     # « Moteur arrêté » à l'arrêt du processus
 ui_connection = true   # connexion / déconnexion des IHM (mode --serve)
-trend_reversal = true  # 🔴 retournement à la baisse confirmé
-trend_warning = true   # ⚠️ vigilance à la baisse sur une paire
-trend_warning_global = true  # 🟠 vigilance générale (marché entier)
-trend_recovery = true  # 🔵 reprise : vigilance ou retournement à la hausse
+trend_reversal = true  # 🔴 retournement baissier confirmé : signal d'action
+trend_recovery = true  # 🔵 reprise confirmée : signal d'action
+# Niveaux précoces : information seulement (le backtest ne les distingue pas du hasard).
+trend_warning = false  # ⚠️ vigilance (ou 🔵 reprise possible) sur une paire
+trend_warning_global = false  # 🟠 vigilance générale (marché entier)
 
 # Réglages par paire : ils se gèrent dans l'IHM (Copier / Coller / Copier vers… / Sauvegarder)
 # et sont enregistrés dans parametres.toml, prioritaire sur ce fichier. [strategy] ci-dessus

@@ -12,18 +12,21 @@ mod protocole;
 mod serveurs;
 mod ui;
 
-use crate::config::{ConfigurationApplication, Parametrages};
+use crate::config::{
+    ConfigurationApplication, ConfigurationStrategie, Parametrages, ReglageConfirmation,
+};
 use crate::core::detection::{AnalyseBougie, analyser};
 use crate::core::messages::{AlertePaire, message_generale, message_paire};
 use crate::core::modeles::Bougie;
 use crate::core::modeles::{DirectionAlerte, TypePaire};
 use crate::core::niveaux::{EtatAlertes, NiveauAlerte, NiveauPaire};
+use crate::core::portefeuille::{self, JeuSimule, SerieSimulee};
 use crate::core::rapport::{self, CollecteRapport, PointRapport};
 use crate::core::synthetiques::{combiner, construire_historique, reconstruire_par_produit};
 use crate::data::rest::{telecharger_bougies_periode, telecharger_plage_bougies};
 use crate::data::simulation::{generer_historique_fictif, simuler_flux_temps_reel};
 use crate::data::sources::{
-    Agregateur, BougieSourcee, ExigencesSources, Fournisseur, agreger_historique,
+    Agregateur, BougieSourcee, ExigencesSources, Fournisseur, agreger_historique, duree_unite,
 };
 use crate::data::telegram::{
     ConfigurationTelegram as ConfigurationCanalTelegram, NotificateurTelegram, TypeNotification,
@@ -1366,6 +1369,11 @@ impl Contexte {
         bougies.sort_by_key(|b| b.instant_ouverture);
         let total = bougies.len();
         self.statut(format!("Analyse de {total} bougies {description}..."));
+        // Séries complètes (préchauffage + rejeu) pour la simulation en quantité de crypto.
+        let series_simulation = self
+            .rapport
+            .is_some()
+            .then(|| self.series_completes(&historiques, &bougies));
         self.amorcer(&historiques).await;
 
         let mut alertes = 0;
@@ -1379,13 +1387,19 @@ impl Contexte {
 
         if let Some(collecte) = &self.rapport {
             let familles = self.familles_de(&historiques);
-            let texte = rapport::rediger(
+            let reglages = &self.config.backtest;
+            let mut texte = rapport::rediger(
                 &*collecte.lock().await,
                 &familles,
                 description,
-                rapport::SEUIL_RETOURNEMENT_DEFAUT,
-                rapport::HORIZON_DEFAUT,
+                reglages.seuil_retournement,
+                reglages.horizon,
             );
+            if let Some((series, debut)) = series_simulation {
+                self.statut("Simulation sortie/retour en quantité de crypto...".to_string());
+                texte.push('\n');
+                texte.push_str(&self.simulation_quantite(series, debut).await);
+            }
             info!("\n{texte}");
             match tokio::fs::write(fichier_rapport, &texte).await {
                 Ok(()) => {
@@ -1404,6 +1418,167 @@ impl Contexte {
             "✅ Test terminé {description} : {total} bougies analysées, {alertes} alertes (rapport : {fichier_rapport})"
         ));
         Ok(())
+    }
+
+    /// Séries complètes de chaque paire du rejeu : préchauffage puis bougies rejouées, les
+    /// paires calculées étant reconstruites à partir de leurs composantes.
+    ///
+    /// Entrées : historiques de préchauffage (paires calculées comprises) et bougies rejouées
+    /// (paires réelles).
+    /// Sortie : séries par symbole et instant de la première bougie rejouée.
+    fn series_completes(
+        &self,
+        historiques: &Historiques,
+        bougies: &[Bougie],
+    ) -> (
+        BTreeMap<String, Vec<Bougie>>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) {
+        let mut series: BTreeMap<String, Vec<Bougie>> = BTreeMap::new();
+        for (symbole, historique) in historiques {
+            if !self.config.paires.est_synthetique(symbole) {
+                series.insert(symbole.clone(), historique.clone());
+            }
+        }
+        for bougie in bougies {
+            if let Some(serie) = series.get_mut(&bougie.symbole.to_uppercase()) {
+                serie.push(bougie.clone());
+            }
+        }
+        for serie in series.values_mut() {
+            serie.sort_by_key(|b| b.instant_ouverture);
+            serie.dedup_by_key(|b| b.instant_ouverture);
+        }
+        for (symbole, definition) in &self.config.paires.synthetiques {
+            if !historiques.contains_key(symbole) {
+                continue;
+            }
+            if let (Some(n), Some(d)) = (
+                series.get(&definition.numerateur),
+                series.get(&definition.denominateur),
+            ) {
+                let calculee = construire_historique(symbole, n, d);
+                series.insert(symbole.clone(), calculee);
+            }
+        }
+        (series, bougies.first().map(|b| b.instant_ouverture))
+    }
+
+    /// Jeux de réglages simulés : le réglage en cours puis ceux de `[backtest] comparer`.
+    ///
+    /// Sortie : `(nom, description, réglage de chaque paire)` ; un fichier illisible est
+    /// signalé et ignoré.
+    #[allow(clippy::type_complexity)]
+    fn jeux_de_reglages(
+        &self,
+    ) -> Vec<(
+        String,
+        String,
+        Box<dyn Fn(&str) -> ConfigurationStrategie + Send>,
+    )> {
+        let actuels = self.parametrages.clone();
+        let mut jeux: Vec<(
+            String,
+            String,
+            Box<dyn Fn(&str) -> ConfigurationStrategie + Send>,
+        )> = vec![(
+            "actuel".into(),
+            format!(
+                "réglages de la session (défaut : {})",
+                actuels.generique.resume_confirmation(true)
+            ),
+            Box::new(move |s: &str| actuels.resoudre(s).clone()),
+        )];
+        for nom in &self.config.backtest.comparer {
+            let actuels = self.parametrages.clone();
+            if let Some(reglage) = ReglageConfirmation::depuis_nom(nom) {
+                let description = reglage
+                    .appliquer(actuels.generique.clone())
+                    .resume_confirmation(true);
+                jeux.push((
+                    nom.trim().to_lowercase(),
+                    description,
+                    Box::new(move |s: &str| reglage.appliquer(actuels.resoudre(s).clone())),
+                ));
+                continue;
+            }
+            match Parametrages::charger(std::path::Path::new(nom.trim())) {
+                Ok(p) => jeux.push((
+                    nom.trim().to_string(),
+                    format!(
+                        "fichier {} (défaut : {})",
+                        nom.trim(),
+                        p.generique.resume_confirmation(true)
+                    ),
+                    Box::new(move |s: &str| p.resoudre(s).clone()),
+                )),
+                Err(e) => self.erreur(format!(
+                    "Jeu de réglages « {nom} » ignoré dans la comparaison : {e}"
+                )),
+            }
+        }
+        jeux
+    }
+
+    /// Simule sorties et retours en quantité de crypto pour chaque jeu de réglages.
+    ///
+    /// Entrées : séries complètes par symbole et instant de la première bougie rejouée.
+    /// Sortie : texte de la simulation et de la comparaison, à ajouter au rapport.
+    async fn simulation_quantite(
+        &self,
+        series: BTreeMap<String, Vec<Bougie>>,
+        debut: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> String {
+        let Some(debut) = debut else {
+            return String::new();
+        };
+        let jeux = self.jeux_de_reglages();
+        let paires = self.config.paires.clone();
+        let frais = self.config.backtest.frais_pourcent.clone();
+        let coupure = NaiveDate::parse_from_str(
+            self.config.backtest.debut_seconde_periode.trim(),
+            "%Y-%m-%d",
+        )
+        .ok()
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|d| d.and_utc())
+        .unwrap_or(debut);
+        let calcul = tokio::task::spawn_blocking(move || {
+            let simules: Vec<JeuSimule> = jeux
+                .into_iter()
+                .map(|(nom, description, reglage)| JeuSimule {
+                    nom,
+                    description,
+                    series: series
+                        .iter()
+                        .map(|(symbole, bougies)| {
+                            let strategie = reglage(symbole);
+                            let volume = !paires.est_synthetique(symbole);
+                            SerieSimulee {
+                                symbole: symbole.clone(),
+                                famille: paires.type_de(symbole),
+                                instants: bougies.iter().map(|b| b.instant_ouverture).collect(),
+                                clotures: bougies.iter().map(|b| b.cloture).collect(),
+                                retournements: portefeuille::retournements_confirmes(
+                                    bougies,
+                                    &strategie,
+                                    volume,
+                                    HISTORIQUE_MAX,
+                                ),
+                                debut: bougies
+                                    .iter()
+                                    .take_while(|b| b.instant_ouverture < debut)
+                                    .count(),
+                            }
+                        })
+                        .collect(),
+                })
+                .collect();
+            portefeuille::rediger(&simules, &frais, coupure)
+        });
+        calcul
+            .await
+            .unwrap_or_else(|e| format!("Simulation en quantité de crypto impossible : {e}\n"))
     }
 
     /// Reçoit les bougies d'un flux et les transmet une à une à l'analyse.
@@ -1697,14 +1872,22 @@ impl Contexte {
                 recence,
             );
             nouvelle_alerte = a_notifier;
-            let horodatage = horodatage(&bougie, rejeu);
+            let emission = horodatage_emission(&bougie, rejeu);
 
             if let (true, Some(sens)) = (a_notifier, niveau.direction) {
+                // Seules les confirmations sont des signaux d'action ; la vigilance (⚠️ ou 🔵
+                // reprise possible) est une information, envoyée seulement si elle est cochée.
                 let type_notification = match (niveau.niveau, sens) {
-                    (_, DirectionAlerte::Hausse) => TypeNotification::Reprise,
+                    (NiveauAlerte::Confirme, DirectionAlerte::Hausse) => TypeNotification::Reprise,
                     (NiveauAlerte::Confirme, _) => TypeNotification::Retournement,
                     _ => TypeNotification::Vigilance,
                 };
+                let criteres = strategie.resume_confirmation(!synthetique);
+                let ouverture = bougie
+                    .instant_ouverture
+                    .with_timezone(&Local)
+                    .format("%d/%m/%Y %H:%M")
+                    .to_string();
                 let message = message_paire(&AlertePaire {
                     symbole: &symbole,
                     famille: self.config.paires.type_de(&symbole),
@@ -1714,7 +1897,9 @@ impl Contexte {
                     prix: bougie.cloture,
                     signaux: &analyse.signaux,
                     rsi: analyse.rsi,
-                    horodatage: &horodatage,
+                    criteres: &criteres,
+                    ouverture: &ouverture,
+                    horodatage: &emission,
                 });
                 if !rejeu {
                     info!("{}", message.replace('\n', " | "));
@@ -1728,7 +1913,7 @@ impl Contexte {
                     .filter(|(_, p)| p.en_alerte(sens, recence))
                     .map(|(s, _)| s.clone())
                     .collect();
-                let message = message_generale(sens, &paires, &horodatage);
+                let message = message_generale(sens, &paires, &emission);
                 if !rejeu {
                     info!("{}", message.replace('\n', " | "));
                 }
@@ -1780,6 +1965,24 @@ struct InfosSignal {
     nouvelle_alerte: bool,
 }
 
+/// Heure d'émission d'une alerte : heure courante en direct ; en rejeu, clôture de la bougie
+/// (ouverture + durée de la période), moment où l'alerte serait partie.
+///
+/// Entrées : bougie clôturée et indicateur de rejeu.
+/// Sortie : date et heure locales.
+fn horodatage_emission(bougie: &Bougie, rejeu: bool) -> String {
+    if rejeu {
+        let cloture = bougie.instant_ouverture
+            + duree_unite(&bougie.unite_temps).unwrap_or_else(chrono::Duration::zero);
+        cloture
+            .with_timezone(&Local)
+            .format("%d/%m/%Y %H:%M:%S")
+            .to_string()
+    } else {
+        horodatage(bougie, false)
+    }
+}
+
 /// Horodatage affiché d'une bougie : heure d'ouverture en rejeu, heure courante en direct.
 fn horodatage(bougie: &Bougie, rejeu: bool) -> String {
     if rejeu {
@@ -1806,7 +2009,15 @@ fn construire_signal(
     generation: u64,
     rejeu: bool,
 ) -> SignalVisuel {
-    if !rejeu && bougie.cloturee {
+    // 🟢 Calme : rien à signaler, journalisé seulement en mode débogage (bruit sinon).
+    if !rejeu && bougie.cloturee && infos.niveau.niveau == NiveauAlerte::Calme {
+        tracing::debug!(
+            "📊 ANALYSE | {} | Calme | Score: {}/100 | Prix: {:.8}",
+            bougie.symbole,
+            analyse.score,
+            bougie.cloture
+        );
+    } else if !rejeu && bougie.cloturee {
         info!(
             "📊 ANALYSE | {} | {} | Score: {}/100 | Prix: {:.8} | ADX: {:.1} | RSI: {}",
             bougie.symbole,
