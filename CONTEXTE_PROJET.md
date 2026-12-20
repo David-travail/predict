@@ -72,10 +72,18 @@ src/
 ├── ui.rs          IHM eframe/egui 0.36 (`ApplicationCryptobot`) ; aussi les types partagés
 │                  `ModeExecution`, `CommandeMoteur`, `NotificationMoteur`, `SignalVisuel`.
 ├── ui/vues.rs     Les quatre vues de l'IHM et leurs palettes (`Vue`, `Palette`).
+├── ui/filtre.rs   Filtre du journal par type d'alerte et texte copié du journal.
 ├── core/
-│   ├── models.rs  (module `modeles`) `Bougie`, `Tendance`, `AnalyseTechnique`.
-│   └── scoring.rs `calculer_score` (0/40/70/100).
-├── indicators/    ema.rs, supertrend.rs, adx.rs, volume.rs (calculs purs, testés).
+│   ├── models.rs      (module `modeles`) `Bougie`, `Tendance`, `DirectionAlerte`, `TypePaire`.
+│   ├── scoring.rs     `calculer_score` (0/40/70/100).
+│   ├── detection.rs   `analyser` : confirmation, score, RSI et signaux précoces d'une bougie.
+│   ├── niveaux.rs     Niveaux d'alerte, vigilance générale, anti-répétition.
+│   ├── messages.rs    Textes Telegram par famille de paire.
+│   ├── synthetiques.rs Paires calculées (A ÷ B) et reconstruction par produit.
+│   ├── rapport.rs     Rapport de backtest (retournements majeurs, délais, fausses alertes).
+│   └── portefeuille.rs Simulation sortie/retour en quantité de crypto, comparaison de jeux.
+├── indicators/    ema, supertrend, adx (+ DI, pente), volume, atr, rsi, pivots, structure,
+│                  ecart_extreme, divergence (calculs purs, testés).
 └── data/
     ├── rest.rs        Historique Binance REST (klines, pagination 1000).
     ├── websocket.rs   Flux Binance (kline), reconnexion exponentielle 1→60 s.
@@ -95,12 +103,16 @@ chrono, clap 4, tracing (+ appender, rotation quotidienne), reqwest 0.13, tokio-
 
 Pour chaque paire, sur l'historique de bougies (préchauffage 200 bougies, plafonné à 300) :
 
-1. **EMA** (période 200) des clôtures : clôture > EMA → hausse, < EMA → baisse. Moins de 200 bougies → neutre.
-2. **Supertrend** (ATR 10, ×3,0, facultatif) : doit confirmer le même sens, sinon tendance **neutre**.
-3. **ADX** (Wilder, période 14) : valide si ≥ seuil (22).
-4. **Volume** : volume de la bougie > multiplicateur (1,2) × SMA 20 des volumes.
-5. **Score** : tendance non neutre = 40, +30 si ADX valide, +30 si volume valide ; neutre = 0.
-   Alerte si score ≥ `min_score_alert` (80 → en pratique seul 100 déclenche).
+Réglages de confirmation révisés le 20/12/2026 d'après le backtest 2020-2026
+(`REGLAGES_INDICATEURS.md`) ; anciennes valeurs entre parenthèses.
+
+1. **EMA** (période 50 ; 200) des clôtures : clôture > EMA → hausse, < EMA → baisse. Historique trop court → neutre.
+2. **Supertrend** (ATR 10, ×3,0 ; ×3,5, facultatif) : doit confirmer le même sens, sinon tendance **neutre**.
+3. **ADX** (Wilder, période 14) : valide si ≥ seuil (22 ; 28), ou selon `adx_mode`.
+4. **Volume** : volume de la bougie > multiplicateur (1,5) × SMA 20 des volumes ; **non exigé**
+   par défaut (`volume_actif = false` ; exigé à l'origine).
+5. **Score** : tendance non neutre = 40, +30 si ADX valide, +30 si volume valide ou non exigé ;
+   neutre = 0. Alerte si score ≥ `min_score_alert` (80 → en pratique seul 100 déclenche).
 
 - Bougie **en cours** : analyse provisoire (non stockée), rafraîchie environ toutes les 2 s.
 - Bougie **clôturée** : ajoutée à l'historique, analyse officielle (`core/detection.rs`).
@@ -112,13 +124,22 @@ Pour chaque paire, sur l'historique de bougies (préchauffage 200 bougies, plafo
 - **Niveaux** (`core/niveaux.rs`) par rapport au dernier sens confirmé : 🟢 calme, 👀 observation
   (≥ 1 signal contraire), ⚠️ vigilance (≥ `min_signaux_precoces`), 🟠 vigilance générale
   (≥ `[alertes] min_paires_diffusion` paires d'exposition, ou toutes les paires de rotation en
-  baisse), 🔴 retournement confirmé (EMA + Supertrend + ADX + volume). 🔵 = reprise à la hausse.
-  Réarmement après 3 bougies. Messages par famille dans `core/messages.rs`.
+  baisse), 🔴 retournement confirmé (EMA + Supertrend + ADX, + volume s'il est exigé), 🔵 reprise
+  confirmée (même logique à la hausse) ; ⚠️ à la hausse = 🔵 « reprise possible ».
+  Seuls 🔴 et 🔵 confirmés sont des **signaux d'action** notifiés par défaut ; ⚠️ et 🟠 restent
+  dans l'IHM (backtest : pas d'avantage mesurable face au hasard). Réarmement après 3 bougies.
+  Messages par famille dans `core/messages.rs` (prix = clôture de la bougie, heure d'ouverture
+  citée, critères de confirmation réels). Écart extrême : un seul sens par bougie.
 - **Familles** (`TypePaire`) : exposition (EUR), rotation (altcoin/BTC), refuge (PAXG).
   Paires calculées `[pairs.synthetiques]` (ETHBTC, SOLBTC, XRPBTC, PAXGBTC = A ÷ B, sans volume,
   `core/synthetiques.rs`).
 - Pas de notification en simulation ni en rejeu ; les backtests écrivent un rapport
-  (`core/rapport.rs` : zigzag 20 %, horizon 30 bougies, délai et fausses alertes par niveau).
+  (`core/rapport.rs` : zigzag 20 %, horizon 30 bougies, délai et fausses alertes par niveau),
+  suivi de la **simulation sortie/retour en quantité de crypto** (`core/portefeuille.rs` :
+  sortie à 🔴, retour à 🔵, frais 0,25/0,5/1 %) et de la **comparaison de jeux de réglages**
+  (`[backtest] comparer` : `ancien`, `nouveau` ou fichier au format `parametres.toml`) sur la
+  période entière et en deux périodes (avant / depuis `debut_seconde_periode`, 2024-01-01).
+  Mesure de référence : quantité finale de crypto (1,00 = tout garder), pas le prix en euros.
 - Résultat : `SignalVisuel` (prix, score, ADX, DI+/DI−, pente, RSI, ratio volume, tendance,
   niveau et sens, tendance confirmée, vigilance générale, signaux actifs, famille, sources,
   synthétique, unité, horodatage, génération). Nouveaux champs en `#[serde(default)]`.
@@ -133,9 +154,11 @@ Pour chaque paire, sur l'historique de bougies (préchauffage 200 bougies, plafo
 Réglages par paire (`parametres.toml`, prioritaire sur `[strategy]` de `config.toml`) :
 section `[defaut]` + sections `[paires.<SYMBOLE>]`, clés `timeframe`, `min_score_alert`,
 `ema_period`, `use_supertrend`, `supertrend_period`, `supertrend_multiplier`, `adx_period`,
-`adx_min_threshold`, `volume_sma_period`, `volume_multiplier` et les clés de détection
-ci-dessus (facultatives). Actuellement toutes les paires sont en `1d` avec score 85,
-Supertrend ×3,5, ADX 28, volume ×1,5.
+`adx_min_threshold`, `volume_actif`, `volume_sma_period`, `volume_multiplier` et les clés de
+détection ci-dessus (facultatives). Depuis le 20/12/2026, `parametres.toml` ne contient plus
+que `[defaut]` (1d, EMA 50, Supertrend ×3,0, ADX 22, volume non exigé) : toutes les paires le
+suivent. L'ancien réglage (score 85, EMA 200, ×3,5, ADX 28, volume ×1,5) reste possible par
+paire pour comparer en parallèle.
 
 ## 6. Sources de données temps réel
 
@@ -184,8 +207,9 @@ Supertrend ×3,5, ADX 28, volume ×1,5.
 - Identifiants hors dépôt : `.telegram.toml` (section `[telegram]` : `bot_token`, `chat_id`,
   `chmod 600`) à côté de `config.toml`, ou variables `PREDICT_TELEGRAM_TOKEN` /
   `PREDICT_TELEGRAM_CHAT_ID` (prioritaires). Jamais de jeton dans `config.toml` (versionné).
-- Types : démarrage, arrêt, présence IHM, 🔴 retournement confirmé, ⚠️ vigilance, 🟠 vigilance
-  générale, 🔵 reprise ; cochés dans l'IHM (menu « 🔔 Telegram ») et enregistrés dans
+- Types : démarrage, arrêt, présence IHM, 🔴 retournement confirmé, 🔵 reprise confirmée,
+  ⚠️ vigilance / reprise possible et 🟠 vigilance générale (ces deux derniers **désactivés par
+  défaut** : information seulement) ; cochés dans l'IHM (menu « 🔔 Telegram ») et enregistrés dans
   `[telegram.notifications]` de `config.toml` du moteur (`engine_start`, `engine_stop`,
   `ui_connection`, `trend_reversal`, `trend_warning`, `trend_warning_global`, `trend_recovery`).
 - File d'envoi asynchrone (32 messages) ; jeton masqué dans les journaux.
@@ -262,6 +286,11 @@ lus à côté du `config.toml` trouvé. Les journaux sont écrits dans le **doss
 - Les backtests par période ne s'appuient que sur Binance (PAXGEUR reconstruite).
 - Les paires calculées n'ont pas de volume et des mèches approchées.
 - Les signaux précoces produisent beaucoup de fausses alertes (voir les rapports de backtest) :
-  ce sont des invitations à regarder, pas des ordres.
+  ce sont des invitations à regarder, pas des ordres ; ils ne sont plus notifiés par défaut.
+- Les nouveaux réglages de confirmation (EMA 50…) passent environ trois fois plus d'ordres et
+  ont été choisis sur le même échantillon (deux grands cycles) : surveiller le découpage en deux
+  périodes du rapport et faire tourner les deux jeux en parallèle avant de s'y fier.
+- La simulation en quantité de crypto ignore le glissement et l'écart entre EURC et l'euro ;
+  les paires de rotation et PAXG n'y ont qu'une valeur indicative.
 - Le mode console envoie lui aussi « Moteur démarré / arrêté » si Telegram est configuré.
 - Toute évolution du protocole impose de redéployer à la fois le moteur (Pi) et l'IHM (Mac).

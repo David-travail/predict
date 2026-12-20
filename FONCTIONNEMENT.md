@@ -5,16 +5,16 @@ L'historique des conversations précédentes n'étant pas accessible, le code fa
 
 ## 1. Indicateurs
 
-Valeurs par défaut (`config.toml`) : unité `1h`, EMA 200 + Supertrend, ADX 14 / seuil 22, volume SMA 20 / ×1,2, score minimal d'alerte 80.
+Valeurs par défaut (`config.toml` et `parametres.toml`, révisées le 20/12/2026 d'après le backtest 2020-2026, voir `REGLAGES_INDICATEURS.md`) : unité `1d`, EMA 50 + Supertrend 10 ×3,0, ADX 14 / seuil 22 (mode `seuil`), volume **non exigé** (`volume_actif = false`, SMA 20 / ×1,5 s'il est réactivé), score minimal d'alerte 80. Ancien réglage, encore sélectionnable par paire : EMA 200, Supertrend ×3,5, ADX 28, volume ×1,5 exigé.
 
 ### EMA (`indicators/ema.rs`) – filtre de tendance de fond
-- Moyenne mobile exponentielle des **clôtures**, période `ema_period` (200).
-- Amorçage : première valeur = SMA des 200 premières clôtures ; ensuite `EMA = (prix − EMA_préc) × k + EMA_préc`, avec `k = 2 / (période + 1)`.
-- Retourne `None` s'il y a moins de 200 bougies → tendance neutre.
+- Moyenne mobile exponentielle des **clôtures**, période `ema_period` (50 ; 200 à l'origine, jugée trop lente).
+- Amorçage : première valeur = SMA des N premières clôtures ; ensuite `EMA = (prix − EMA_préc) × k + EMA_préc`, avec `k = 2 / (période + 1)`.
+- Retourne `None` s'il y a moins de N bougies → tendance neutre.
 - **Condition** : clôture > EMA → hausse ; clôture < EMA → baisse.
 
 ### Supertrend (`indicators/supertrend.rs`) – confirmation de tendance
-- Actif si `use_supertrend = true`. Paramètres `supertrend_period` (10) et `supertrend_multiplier` (3,0), modifiables dans `config.toml` et dans l'IHM (« ATR période » et « × », actifs si la case Supertrend est cochée ; appliqués par « Appliquer »).
+- Actif si `use_supertrend = true`. Paramètres `supertrend_period` (10) et `supertrend_multiplier` (3,0 ; 3,5 à l'origine), modifiables dans `config.toml` et dans l'IHM (« ATR période » et « × », actifs si la case Supertrend est cochée ; appliqués par « Appliquer »).
 - True Range = max(haut−bas, |haut−clôture_préc|, |bas−clôture_préc|) ; ATR lissé de Wilder (amorcé par la moyenne des 10 premiers TR).
 - Pour chaque bougie : milieu = (haut+bas)/2 ; bande haute = milieu + 3×ATR ; bande basse = milieu − 3×ATR.
   Une bande ne s'éloigne du prix que si la clôture précédente l'a franchie (sinon elle est conservée).
@@ -27,19 +27,20 @@ Valeurs par défaut (`config.toml`) : unité `1h`, EMA 200 + Supertrend, ADX 14 
 - Les 14 premières valeurs sont sommées ; ensuite `lissé = lissé − lissé/14 + valeur`.
 - `+DI = 100 × +DM_lissé / TR_lissé`, `−DI` idem, `DX = 100 × |+DI − −DI| / (+DI + −DI)`.
 - ADX = moyenne des 14 premiers DX, puis `ADX = (ADX_préc × 13 + DX) / 14`.
-- **Condition** : `ADX ≥ min_threshold` (22).
+- **Condition** : `ADX ≥ min_threshold` (22 ; 28 à l'origine), ou selon `adx_mode` (voir plus bas).
 
 ### Volume (`indicators/volume.rs`) – confirmation par cassure de volume
 - `SMA` = moyenne des `sma_period` (20) derniers volumes (la bougie analysée est incluse dans la série).
 - `ratio = volume_bougie / SMA` (affiché « Vol Ratio »). SMA nulle : ratio = ∞ si volume > 0, sinon 0.
-- **Condition** : `volume_bougie > multiplier × SMA` (1,2 × SMA). Sans SMA calculable : `false`, ratio 0.
+- **Condition** : `volume_bougie > multiplier × SMA` (1,5 × SMA). Sans SMA calculable : `false`, ratio 0.
+- **Désactivable** : `volume_actif` (`parametres.toml`) / `active` (`[strategy.volume]` de `config.toml`), case « Volume » dans l'IHM. Désactivé (défaut depuis le 20/12/2026 : le filtre ×1,5 était le plus pénalisant du backtest), la confirmation ne l'exige plus et le score le compte comme acquis ; l'IHM affiche « non exigé ». Absent d'un ancien fichier : activé, comme avant.
 
 ### Score (`core/scoring.rs`) – 0 à 100
 | Élément | Points |
 |---|---|
 | Tendance de fond haussière **ou baissière** (EMA, et Supertrend de même sens si activé) | 40 |
 | ADX ≥ seuil | +30 |
-| Volume en cassure | +30 |
+| Volume en cassure (ou critère volume désactivé) | +30 |
 
 - **Tendance neutre ⇒ score = 0** (ADX et volume ne comptent pas). Le sens (hausse/baisse) de l'alerte est affiché dans l'IHM et en console.
 - Valeurs possibles : 0, 40, 70, 100. **Alerte** si `score ≥ min_score_alert` (80 par défaut ⇒ en pratique seul 100 déclenche une alerte).
@@ -51,7 +52,7 @@ Ils réagissent avant la confirmation (EMA, Supertrend, ADX, volume, réputés l
 - **RSI** (`rsi.rs`, `rsi_period` 14) : vitesse des variations, 0 à 100 (> 70 suracheté, < 30 survendu).
 - **Pivots** (`pivots.rs`, `pivot_fenetre` 5) : plus hauts / plus bas locaux, connus `pivot_fenetre` bougies après coup.
 - **Cassure de structure** (`structure.rs`) : clôture sous le dernier plus bas local (baisse) ou au-dessus du dernier plus haut local (hausse).
-- **Écart extrême** (`ecart_extreme.rs`, `ecart_periode` 22, `ecart_atr_mult` 3,0) : clôture à plus de k × ATR du plus haut (baisse) ou du plus bas (hausse) des N dernières bougies (chandelier).
+- **Écart extrême** (`ecart_extreme.rs`, `ecart_periode` 22, `ecart_atr_mult` 3,0) : clôture à plus de k × ATR du plus haut (baisse) ou du plus bas (hausse) des N dernières bougies (chandelier ; l'ATR a la même période N). Après un grand aller-retour dans la fenêtre, les deux seuils peuvent être franchis à la fois : un seul sens est alors retenu, celui du mouvement parti de l'extrême le plus récent (`EcartExtreme::sens`).
 - **Divergence RSI** (`divergence.rs`) : le prix fait un plus haut plus haut mais le RSI un plus haut plus bas (baisse), ou l'inverse sur les creux ; valable `divergence_validite` (10) bougies.
 - **Croisement DI** (`adx.rs`, `calculer_adx_detaille`) : DI− passe au-dessus de DI+ (baisse) ou l'inverse ; valable `divergence_validite` bougies. La pente de l'ADX sur 3 bougies est aussi calculée.
 - **Critère ADX de la confirmation** (`adx_mode`) : `seuil` (ADX ≥ seuil, historique), `di` (et DI du sens de la tendance dominant), `pente` (ADX en hausse, même sous le seuil).
@@ -64,11 +65,14 @@ Chaque bougie clôturée est analysée (`detection::analyser`) puis classée, pa
 |---|---|---|
 | 🟢 Calme | aucun signal précoce contraire à la tendance confirmée | – |
 | 👀 Observation | au moins un signal précoce contraire | – |
-| ⚠️ Vigilance (🔵 si hausse) | au moins `min_signaux_precoces` (2) signaux de même sens | `trend_warning` / `trend_recovery` |
-| 🟠 Vigilance générale | au moins `[alertes] min_paires_diffusion` (3) paires d'exposition en vigilance dans le même sens, ou toutes les paires de rotation en baisse | `trend_warning_global` |
-| 🔴 Retournement confirmé (🔵 si hausse) | EMA, Supertrend, ADX (selon `adx_mode`) et volume réunis dans le sens opposé à la tendance confirmée | `trend_reversal` / `trend_recovery` |
+| ⚠️ Vigilance (🔵 « reprise possible » si hausse) | au moins `min_signaux_precoces` (2) signaux de même sens | `trend_warning` (**désactivé par défaut**) |
+| 🟠 Vigilance générale | au moins `[alertes] min_paires_diffusion` (3) paires d'exposition en vigilance dans le même sens, ou toutes les paires de rotation en baisse | `trend_warning_global` (**désactivé par défaut**) |
+| 🔴 Retournement confirmé | EMA, Supertrend, ADX (selon `adx_mode`) et volume (s'il est exigé) réunis à la baisse, après une tendance confirmée haussière (ou aucune) | `trend_reversal` |
+| 🔵 Reprise confirmée | même logique à la hausse | `trend_recovery` |
 
-- Anti-répétition : un niveau n'est renotifié qu'après 3 bougies sans lui (`BOUGIES_REARMEMENT`).
+- **Signaux d'action : 🔴 et 🔵 confirmés seulement.** À 30 jours, une baisse suit 72 % des 🔴 et une hausse 72 % des 🔵, contre 55 % après ⚠️ et 63 % après 🟠 (environ 50 % au hasard). Les niveaux précoces restent affichés dans l'IHM comme information ; leurs messages le disent.
+- Anti-répétition : une notification par paire, niveau et sens ; renotifiée seulement après 3 bougies sans ce niveau (`BOUGIES_REARMEMENT`) ou après un changement de niveau. Jamais de notification pour 🟢 Calme (journalisé seulement en mode débogage).
+- Horodatage : le message cite le prix de **clôture** de la bougie et l'heure d'**ouverture** de cette bougie (« clôture de la bougie 1d ouverte le … »), puis l'heure d'émission (en rejeu : la clôture de la bougie, soit 24 h après l'ouverture en 1d). La ligne « Confirmation » donne les critères réellement exigés (ex. « EMA 50 + Supertrend ×3.0 + ADX ≥ 22 (volume ignoré) »).
 - Messages rédigés par famille (`core/messages.rs`) : « BTC bascule à la baisse », « ETH faiblit face au BTC », « L'or prend le dessus sur le BTC », avec une piste (EURC, PAXG, BTC).
 - Pas de notification en simulation ni en rejeu.
 
@@ -85,7 +89,10 @@ Chaque test sur période ou fichier écrit `rapport_<...>.txt` à côté de l'hi
 - retournements majeurs = zigzag de 20 % sur les clôtures ;
 - pour chacun et pour chaque niveau (vigilance, vigilance générale, confirmation) : délai en bougies de la première alerte dans le sens du mouvement (au plus 30 bougies avant l'extrême) et mouvement déjà fait à l'alerte ;
 - fausses alertes : apparition d'un niveau non suivie d'un mouvement de 20 % dans les 30 bougies ;
-- tableau récapitulatif par paire.
+- tableau récapitulatif par paire ;
+- **simulation sortie/retour en quantité de crypto** (`core/portefeuille.rs`) : sortie à chaque 🔴, retour à chaque 🔵, au prix de clôture, frais par ordre (0,25 %, puis 0,5 % et 1 %). Départ aligné sur le signal en vigueur (investi sauf si la dernière confirmation est baissière). Par paire : quantité finale (1,00 = tout garder), creux maximal du portefeuille (dans la monnaie de cotation), nombre d'ordres, cycles gagnants, variation du prix, et résultat sur chaque période ; moyenne géométrique des paires d'exposition. Les confirmations sont recalculées sur une fenêtre de 300 bougies, comme en temps réel ;
+- **comparaison de jeux de réglages** : le réglage de la session puis ceux de `[backtest] comparer` (`ancien`, `nouveau`, ou chemin d'un fichier au format `parametres.toml`), côte à côte, avec un découpage en deux périodes (`debut_seconde_periode`, défaut 2024-01-01) pour repérer le surajustement.
+- Section `[backtest]` de `config.toml` : `frais_pourcent`, `comparer`, `seuil_retournement` (20 %), `horizon` (30 bougies), `debut_seconde_periode`.
 
 ## 2. Fonctionnement de l'application
 
@@ -129,11 +136,11 @@ trend_reversal = true  # retournements de tendance en temps réel
 - **Réglages des indicateurs** : un réglage **Défaut** et, si besoin, un réglage **propre** à chaque paire (marqué ★). Une paire sans réglage propre suit le Défaut : modifier le Défaut la modifie aussi. Modifier les réglages d'une paire (barre « Réglages » ou carte de la paire) lui crée un réglage propre ; « ↺ Revenir au défaut » le supprime.
 - **Copier des réglages** : « 📋 Copier » mémorise les réglages affichés (Défaut ou paire), « 📥 Coller » les applique à la paire sélectionnée ou à la carte où l'on clique ; « ⇉ Copier vers… » les copie en une fois vers les paires cochées. Les copies sont indépendantes de leur source. « ✔ Appliquer » relance l'analyse avec les réglages modifiés.
 - **Sauvegarder** : « 💾 Sauvegarder » écrit les réglages dans `parametres.toml` à côté de `config.toml`, sur la machine du moteur (modes `--serve` et `--local`), sans interrompre l'analyse en cours. Un astérisque et « ● modifications non sauvegardées » signalent des changements non enregistrés. Le fichier est rechargé au démarrage et prime sur `[strategy]` de `config.toml`.
-- **Format de `parametres.toml`** : une section plate `[defaut]` et une section `[paires.<SYMBOLE>]` par paire ayant un réglage propre, avec les clés `timeframe`, `min_score_alert`, `ema_period`, `use_supertrend`, `supertrend_period`, `supertrend_multiplier`, `adx_period`, `adx_min_threshold`, `volume_sma_period`, `volume_multiplier`. Copier une paire à la main = dupliquer sa section et changer le symbole ; supprimer la section = revenir au Défaut. Une clé inconnue ou une valeur invalide fait ignorer le fichier (erreur dans `predict-erreur.<date>.log`). L'ancien format (`[strategy]`, `[groups]`, `[overrides]`) est encore lu et converti à la prochaine sauvegarde.
+- **Format de `parametres.toml`** : une section plate `[defaut]` et une section `[paires.<SYMBOLE>]` par paire ayant un réglage propre, avec les clés `timeframe`, `min_score_alert`, `ema_period`, `use_supertrend`, `supertrend_period`, `supertrend_multiplier`, `adx_period`, `adx_min_threshold`, `adx_mode`, `volume_actif`, `volume_sma_period`, `volume_multiplier`, et celles de la détection (`signaux_precoces_actifs`, `rsi_period`, `pivot_fenetre`, `ecart_periode`, `ecart_atr_mult`, `divergence_validite`, `min_signaux_precoces`) ; les clés ajoutées depuis sont facultatives (anciens fichiers lus sans erreur). Copier une paire à la main = dupliquer sa section et changer le symbole ; supprimer la section = revenir au Défaut. Une clé inconnue ou une valeur invalide fait ignorer le fichier (erreur dans `predict-erreur.<date>.log`). L'ancien format (`[strategy]`, `[groups]`, `[overrides]`) est encore lu et converti à la prochaine sauvegarde.
 - `predict --console` reste disponible pour une analyse console autonome (sans serveur ni IHM).
 - Les signaux et statuts du moteur sont transmis à l'IHM ; les erreurs des sources sont journalisées et affichées dans une boîte de dialogue ; la barre d'état du temps réel n'affiche que les noms des flux actifs.
 - Les messages de niveau INFO sont affichés sur la sortie standard et enregistrés dans `predict.<date>.log`. Les avertissements (WARN) et erreurs (ERROR) sont affichés sur la sortie d'erreur et enregistrés dans `predict-erreur.<date>.log`. La rotation se fait quotidiennement pendant l'exécution ; les deux journaux sont conservés pendant la durée réglée par `[logs].retention_days` dans `config.toml` (7 jours par défaut). Les séquences ANSI de couleur sont désactivées. Les fichiers sont créés dans le dossier de lancement de l'application.
-- Modes : **temps-reel** (sources activées dans `[data_sources]` : Binance, Kraken et Coinbase), **simulation** (prix fictifs), **periode** (backtest téléchargé depuis Binance, sauvegardé dans `historique_<début>_<fin>.json`), **fichier** (rejeu d'un JSON). L'unité de temps des bougies (`timeframes.execution`, 1h par défaut) est modifiable dans l'IHM (liste « Période » : 1m … 1d, prise en compte par « Appliquer »). Proxy HTTP possible (`[network] proxy`), délai minimal entre appels REST `rate_limit_ms` (200 ms).
+- Modes : **temps-reel** (sources activées dans `[data_sources]` : Binance, Kraken et Coinbase), **simulation** (prix fictifs), **periode** (backtest téléchargé depuis Binance, sauvegardé dans `historique_<début>_<fin>.json`), **fichier** (rejeu d'un JSON). L'unité de temps des bougies (`timeframes.execution`, 1d par défaut) est modifiable dans l'IHM (liste « Période » : 1m … 1d, prise en compte par « Appliquer »). Proxy HTTP possible (`[network] proxy`), délai minimal entre appels REST `rate_limit_ms` (200 ms).
 
 ### Sources de données en temps réel
 
@@ -179,7 +186,7 @@ Coinbase publie des transactions ; l'application reconstruit les bougies sur l'u
    - ADX 14 sur les bougies (haut/bas/clôture) → `adx_valide` ;
    - SMA 20 du volume et ratio → `volume_valide` ;
    - score = 40 / +30 / +30 ; `est_alerte = score ≥ seuil`.
-5. **Résultat** : `SignalVisuel` (symbole, prix, prix précédent, score, ADX, ratio volume, drapeaux macro/ADX/volume, alerte, horodatage) envoyé à l'IHM. Une alerte est ajoutée au journal (5000 max, cliquable pour revoir ses données) et, en console, tracée par `🚨 ALERTE | Symbole | Score | Prix | ADX | Vol Ratio` (sinon `📊 ANALYSE`).
+5. **Résultat** : `SignalVisuel` (symbole, prix, prix précédent, score, ADX, ratio volume, drapeaux macro/ADX/volume, alerte, horodatage) envoyé à l'IHM. Une alerte est ajoutée au journal (5000 max, cliquable pour revoir ses données). Le menu « Types » du journal choisit les types d'alerte affichés (retournement, reprise confirmée, vigilance générale, vigilance baisse, reprise possible, observation, score) et les retient dans `.predict_filtre_alertes` ; le bouton « Copier » met les alertes affichées dans le presse-papiers, une par ligne, colonnes séparées par des tabulations et, en console, tracée par `🚨 ALERTE | Symbole | Score | Prix | ADX | Vol Ratio` (sinon `📊 ANALYSE`).
 6. **Backtest** (periode/fichier) : bougies triées chronologiquement, toutes paires confondues, toutes considérées clôturées ; horodatage = heure d'ouverture de la bougie (`JJ/MM HH:MM`) ; fin par `✅ Test terminé … N bougies analysées, X alertes`.
 
 Remarque : la décision d'alerte « officielle » correspond à la bougie clôturée ; les analyses provisoires en cours d'heure peuvent déclencher une alerte qui disparaît si la bougie se termine autrement.
