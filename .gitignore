@@ -10,3 +10,4 @@
 .DS_Store
 /dist
 /.predict_vue
+/.predict_filtre_alertes

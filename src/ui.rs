@@ -1,3 +1,4 @@
+mod filtre;
 mod vues;
 
 use crate::client::{ClientMoteur, RetourReseau};
@@ -14,6 +15,7 @@ use crate::protocole::{
 };
 use crate::serveurs::{ServeursConnus, normaliser_adresse};
 use chrono::{Datelike, Duration, NaiveDate};
+use filtre::{CategorieAlerte, FiltreAlertes};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -357,6 +359,10 @@ pub struct ApplicationCryptobot {
     vue: Vue,
     /// Vue à retrouver en quittant la vue Mini.
     vue_precedente: Vue,
+    /// Types d'alerte affichés dans le journal.
+    filtre_alertes: FiltreAlertes,
+    /// Moment de la dernière copie du journal, pour confirmer la copie quelques secondes.
+    journal_copie: Option<Instant>,
     /// Vue dont la palette est appliquée (`None` : à appliquer).
     theme_applique: Option<Vue>,
     /// Taille de la fenêtre avant le passage en vue Mini.
@@ -470,6 +476,8 @@ impl ApplicationCryptobot {
             telegram_configure: false,
             vue: Vue::charger(),
             vue_precedente: Vue::Cockpit,
+            filtre_alertes: FiltreAlertes::charger(),
+            journal_copie: None,
             theme_applique: None,
             taille_normale: None,
             fenetre_a_regler: true,
@@ -859,10 +867,10 @@ impl ApplicationCryptobot {
                 (&mut choix.demarrage, "🚀 Démarrage du moteur"),
                 (&mut choix.arret, "🛑 Arrêt du moteur"),
                 (&mut choix.presence_ihm, "🖥 Connexion / déconnexion des IHM"),
-                (&mut choix.retournements, "🔴 Retournement à la baisse confirmé"),
-                (&mut choix.vigilance, "⚠ Vigilance à la baisse (une paire)"),
-                (&mut choix.vigilance_generale, "🟠 Vigilance générale (marché)"),
-                (&mut choix.reprise, "🔵 Reprise à la hausse"),
+                (&mut choix.retournements, "🔴 Retournement baissier confirmé (action)"),
+                (&mut choix.reprise, "🔵 Reprise confirmée (action)"),
+                (&mut choix.vigilance, "⚠ Vigilance / reprise possible (information)"),
+                (&mut choix.vigilance_generale, "🟠 Vigilance générale (information)"),
             ] {
                 modifie |= ui.checkbox(coche, libelle).changed();
             }
@@ -1124,6 +1132,8 @@ const AIDE_MODE_ADX: &str = "Critère ADX exigé pour confirmer un retournement 
 const AIDE_VOLUME: &str = "Volume de la bougie comparé à sa moyenne mobile (SMA).\n\
     Une cassure de volume (ratio ≥ multiplicateur) montre que le mouvement est soutenu \
     par une vraie participation du marché.\n\
+    Décoché, le critère n'est plus exigé pour la confirmation (réglage conseillé depuis le \
+    backtest 2020-2026 : le filtre ×1,5 retardait trop les alertes).\n\
     Sans objet pour une paire calculée (pas de volume propre).";
 const AIDE_SIGNAUX_PRECOCES: &str = "Signaux de détection précoce : ils réagissent avant la confirmation \
     (EMA, Supertrend, ADX, volume) et donnent les niveaux 👀 Observation puis ⚠ Vigilance.\n\
@@ -1367,8 +1377,14 @@ fn afficher_indicateurs(
 
     // Volume
     let aide_volume = format!(
-        "{AIDE_VOLUME}\n\nRéglage : SMA {} bougies, cassure à {:.2}×.",
-        strat.volume.periode_moyenne_mobile, strat.volume.multiplicateur
+        "{AIDE_VOLUME}\n\nRéglage : SMA {} bougies, cassure à {:.2}×, critère {}.",
+        strat.volume.periode_moyenne_mobile,
+        strat.volume.multiplicateur,
+        if strat.volume.actif {
+            "exigé"
+        } else {
+            "ignoré"
+        }
     );
     if signal.synthetique {
         ligne_indicateur(
@@ -1381,7 +1397,9 @@ fn afficher_indicateurs(
         ligne_indicateur(
             ui,
             format!("Volume : {:.2}×", signal.ratio_volume),
-            Some(if signal.volume_valide {
+            Some(if !strat.volume.actif {
+                ("non exigé", eteint)
+            } else if signal.volume_valide {
                 ("✔ CASSURE", ok)
             } else {
                 ("✖ NORMAL", eteint)
@@ -1577,16 +1595,21 @@ fn editeur_indicateurs(
             .response
     });
     separer(ui, d);
-    champ(ui, d, "Volume SMA (bougies)", AIDE_VOLUME, |ui| {
-        ui.add(egui::DragValue::new(&mut s.volume.periode_moyenne_mobile).range(2..=500))
-    });
-    champ(ui, d, "Multiplicateur volume", AIDE_VOLUME, |ui| {
-        ui.add(
-            egui::DragValue::new(&mut s.volume.multiplicateur)
-                .range(0.1..=10.0)
-                .speed(0.05)
-                .suffix("×"),
-        )
+    ui.checkbox(&mut s.volume.actif, "Volume")
+        .on_hover_text(AIDE_VOLUME);
+    ui.add_enabled_ui(s.volume.actif, |ui| {
+        let v = &mut s.volume;
+        champ(ui, d, "Volume SMA (bougies)", AIDE_VOLUME, |ui| {
+            ui.add(egui::DragValue::new(&mut v.periode_moyenne_mobile).range(2..=500))
+        });
+        champ(ui, d, "Multiplicateur volume", AIDE_VOLUME, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut v.multiplicateur)
+                    .range(0.1..=10.0)
+                    .speed(0.05)
+                    .suffix("×"),
+            )
+        });
     });
     separer(ui, d);
 
@@ -2165,16 +2188,91 @@ impl eframe::App for ApplicationCryptobot {
                     .stroke(egui::Stroke::new(1.0, p.bordure)),
             )
             .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new("Dernières alertes")
-                        .strong()
-                        .size(14.0)
-                        .color(p.texte),
-                )
-                .on_hover_text(
-                    "Alertes de niveau et de score. Cliquez une alerte pour afficher ses données \
-                     dans le détail de sa paire.",
-                );
+                let affichees = self
+                    .journal_alertes
+                    .iter()
+                    .filter(|a| self.filtre_alertes.retient(a))
+                    .count();
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Dernières alertes")
+                            .strong()
+                            .size(14.0)
+                            .color(p.texte),
+                    )
+                    .on_hover_text(
+                        "Alertes de niveau et de score. Cliquez une alerte pour afficher ses \
+                         données dans le détail de sa paire.",
+                    );
+                    ui.label(
+                        egui::RichText::new(if self.filtre_alertes.complet() {
+                            format!("{}", self.journal_alertes.len())
+                        } else {
+                            format!("{affichees} / {}", self.journal_alertes.len())
+                        })
+                        .color(p.texte_faible),
+                    );
+                    ui.add_space(8.0);
+                    let titre_filtre = if self.filtre_alertes.complet() {
+                        "⏷ Types : tous"
+                    } else {
+                        "⏷ Types : filtrés"
+                    };
+                    let mut filtre_change = false;
+                    ui.menu_button(titre_filtre, |ui| {
+                        for categorie in CategorieAlerte::TOUTES {
+                            let mut affichee = self.filtre_alertes.affiche(categorie);
+                            if ui.checkbox(&mut affichee, categorie.libelle()).changed() {
+                                self.filtre_alertes.regler(categorie, affichee);
+                                filtre_change = true;
+                            }
+                        }
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui.button("Tout").clicked() {
+                                self.filtre_alertes.tout_afficher();
+                                filtre_change = true;
+                            }
+                            if ui.button("Rien").clicked() {
+                                self.filtre_alertes.tout_masquer();
+                                filtre_change = true;
+                            }
+                        });
+                    })
+                    .response
+                    .on_hover_text(
+                        "Choisir les types d'alerte affichés (et copiés) dans le journal.",
+                    );
+                    if filtre_change {
+                        self.filtre_alertes.enregistrer();
+                    }
+                    let copie_recente = self
+                        .journal_copie
+                        .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2));
+                    let libelle_copie = if copie_recente {
+                        "✔ Copié"
+                    } else {
+                        "📋 Copier"
+                    };
+                    if ui
+                        .add_enabled(affichees > 0, egui::Button::new(libelle_copie))
+                        .on_hover_text(
+                            "Copier les alertes affichées dans le presse-papiers, une par ligne \
+                             (colonnes séparées par des tabulations, collables dans un tableur).",
+                        )
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(filtre::texte_a_copier(
+                            &self.journal_alertes,
+                            &self.filtre_alertes,
+                        ));
+                        self.journal_copie = Some(Instant::now());
+                    }
+                    if copie_recente {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(500));
+                    }
+                });
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -2183,8 +2281,24 @@ impl eframe::App for ApplicationCryptobot {
                                 egui::RichText::new("Aucune alerte pour le moment.")
                                     .color(p.texte_faible),
                             );
+                        } else if !self
+                            .journal_alertes
+                            .iter()
+                            .any(|a| self.filtre_alertes.retient(a))
+                        {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Aucune alerte des types choisis (menu « Types »).",
+                                )
+                                .color(p.texte_faible),
+                            );
                         }
-                        for (index, alerte) in self.journal_alertes.iter().enumerate() {
+                        for (index, alerte) in self
+                            .journal_alertes
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, a)| self.filtre_alertes.retient(a))
+                        {
                             let selectionnee = self.selection.as_ref().is_some_and(|s| {
                                 s.symbole == alerte.symbole && s.horodatage == alerte.horodatage
                             });
