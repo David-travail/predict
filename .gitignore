@@ -11,3 +11,6 @@
 /dist
 /.predict_vue
 /.predict_filtre_alertes
+/donnees_binance/
+/historique_*.json
+/rapport_*.txt
